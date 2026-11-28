@@ -254,6 +254,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var pencilDown = false
     var lastPencilTime: CFTimeInterval = 0
     var palmBlocker: PalmBlocker!
+    /// Pencil 點兩下、按壓（見 setShownAsTab）
+    var pencilInteraction: UIPencilInteraction?
     /// 手勢標記學習模式（見 PalmLabeling）
     var palmLabelRecorder: TouchLabelRecorder!
     weak var palmLabelPrompt: PalmLabelPrompt?
@@ -448,6 +450,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         view.addInteraction(pencil)
+        pencilInteraction = pencil
 
         pinOverlay.frame = view.bounds
         pinOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -634,11 +637,22 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         BackupManager.shared.notebookClosed()
     }
 
-    /// 切回這個分頁時：重新載入貼圖（可能在其他分頁新增過）
+    /// 切回這個分頁時：釘選的圖片（可能在其他分頁新增、移動過）、工具列（筆刷、設定在其他分頁改過）跟上
     func didBecomeActiveTab() {
         guard isViewLoaded else { return }
-        pinOverlay.reload()
+        var t = CACurrentMediaTime()
+        pinOverlay.reloadIfChanged()
+        let pins = CACurrentMediaTime() - t
+        t = CACurrentMediaTime()
         applyTool()
+        DebugLog.add(String(format: "tab active ms: pins=%.0f tool=%.0f", pins * 1000, (CACurrentMediaTime() - t) * 1000))
+    }
+
+    /// 分頁切走時藏起來（留在畫面裡，切回來不用重建）、切回來時顯示。
+    /// 藏起來的分頁不收 Pencil 點兩下、按壓（只有正在看的那一本要反應）
+    func setShownAsTab(_ shown: Bool) {
+        view.isHidden = !shown
+        pencilInteraction?.isEnabled = shown
     }
 
     func jump(toPageID id: UUID) {

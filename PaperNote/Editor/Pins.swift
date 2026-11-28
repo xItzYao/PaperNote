@@ -92,6 +92,13 @@ final class PinOverlayView: UIView {
         return v === self ? nil : v
     }
 
+    /// 和現在顯示的不一樣才重新放（切回分頁時：別的分頁可能新增、移動、關掉過，大多時候都沒變）
+    func reloadIfChanged() {
+        let want = PinStore.shared.pins.filter { $0.notebookID == nil || $0.notebookID == notebookID }
+        guard want.count != views.count || want.contains(where: { views[$0.id]?.pin != $0 }) else { return }
+        reload()
+    }
+
     func reload() {
         for v in views.values { v.removeFromSuperview() }
         views = [:]

@@ -83,13 +83,51 @@ final class TabSwitchSpeedTests: XCTestCase {
             let s = switchTab(to: to, tabs)
             switches.add(s)
             // 每一段花多久（切分頁本身寫進除錯紀錄；剩下的是之後的排版、畫面更新）
-            let laps = DebugLog.text.split(separator: "\n").last { $0.contains("tab switch ms") } ?? ""
-            print("TABSWITCH \(k) total=\(String(format: "%.0f", s * 1000)) \(laps)")
+            let log = DebugLog.text.split(separator: "\n")
+            let laps = log.last { $0.contains("tab switch ms") } ?? ""
+            let active = log.last { $0.contains("tab active ms") } ?? ""
+            print("TABSWITCH \(k) total=\(String(format: "%.0f", s * 1000)) \(laps) | \(active)")
             spin(0.2)
             XCTAssertEqual(tabs.shownNotebookID, to)
         }
         print("TABSWITCH first-open=\(String(format: "%.1f", first * 1000))ms switches \(switches.summary)")
         assertFast(switches, under: 0.15, "兩本都寫滿的筆記本之間切換")
+    }
+
+    /// 切走的分頁留在畫面裡、藏起來（切回來不用重建編輯畫面），藏起來的時候不收 Pencil 點兩下、按壓
+    func testASwitchedAwayTabStaysLoadedButHiddenAndIgnoresThePencil() throws {
+        func plain(_ title: String) -> UUID {
+            let id = LibraryStore.shared.createNotebook(title: title, folder: nil, paper: .blank, landscape: false).id
+            ids.append(id)
+            return id
+        }
+        let a = plain("A"), b = plain("B")
+        TabStore.shared.open(b, page: nil)
+        TabStore.shared.open(a, page: nil)
+        let tabs = TabsViewController()
+        window.rootViewController = tabs
+        window.makeKeyAndVisible()
+        tabs.view.layoutIfNeeded()
+        spin(0.3)
+        func editor(_ id: UUID) -> NotebookViewController? {
+            tabs.children.compactMap { $0 as? NotebookViewController }.first { $0.session.id == id }
+        }
+        let ea = try XCTUnwrap(editor(a))
+        _ = switchTab(to: b, tabs)
+        spin(0.2)
+        let eb = try XCTUnwrap(editor(b))
+        XCTAssertEqual(tabs.shownNotebookID, b)
+        XCTAssertTrue(ea.view.isHidden, "切走的那一本藏起來")
+        XCTAssertNotNil(ea.view.window, "還在畫面裡：切回來不用重建")
+        XCTAssertEqual(ea.pencilInteraction?.isEnabled, false, "藏起來的不收 Pencil 點兩下")
+        XCTAssertEqual(eb.pencilInteraction?.isEnabled, true)
+
+        _ = switchTab(to: a, tabs)
+        spin(0.2)
+        XCTAssertTrue(editor(a) === ea, "切回來是同一個編輯畫面")
+        XCTAssertFalse(ea.view.isHidden)
+        XCTAssertTrue(eb.view.isHidden)
+        XCTAssertEqual(ea.pencilInteraction?.isEnabled, true)
     }
 
     /// 切走之前剛寫了一筆（自動存檔還沒跑）：這次要存，存好的內容要對
@@ -102,7 +140,7 @@ final class TabSwitchSpeedTests: XCTestCase {
         window.makeKeyAndVisible()
         tabs.view.layoutIfNeeded()
         spin(0.5)
-        let editor = try XCTUnwrap(tabs.children.compactMap { $0 as? NotebookViewController }.first)
+        let editor = try XCTUnwrap(tabs.shownEditor)
         XCTAssertEqual(editor.session.id, a)
         let pageID = editor.pages[0].id
         editor.updatePage(0) { $0.ink.append(InkStroke(colorHex: "#FF0000FF", points: [InkPoint(CGPoint(x: 5, y: 5), width: 2), InkPoint(CGPoint(x: 80, y: 90), width: 2)])) }
