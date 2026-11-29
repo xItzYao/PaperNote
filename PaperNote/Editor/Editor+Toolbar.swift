@@ -360,6 +360,7 @@ extension NotebookViewController {
         }
         rebuildSubBar()
         scrollCurrentPresetIntoView()
+        appliedToolInputs = toolInputs
     }
 
     /// 筆用自製筆刷還是 PencilKit 畫（看工具和目前的筆型）：換筆、改筆型後也要重新設定

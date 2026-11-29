@@ -115,6 +115,8 @@ enum FavoriteColors {
     static let limit = 36
 
     static var all: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
+    /// 每改一次就加一（見 NotebookViewController.toolInputs）
+    private(set) static var revision = 0
 
     /// 已經有了（或滿了）回傳 false
     @discardableResult
@@ -123,11 +125,13 @@ enum FavoriteColors {
         guard !list.contains(hex), !fixed.contains(hex), list.count < limit else { return false }
         list.append(hex)
         UserDefaults.standard.set(list, forKey: key)
+        revision += 1
         return true
     }
 
     static func remove(_ hex: String) {
         UserDefaults.standard.set(all.filter { $0 != hex }, forKey: key)
+        revision += 1
     }
 }
 
@@ -180,7 +184,9 @@ final class BrushStore {
     private(set) var allPresets: [BrushPreset]
     private var currentIDs: [BrushCategory: UUID] = [:]
     /// 目前工具是筆還是螢光筆（由編輯器設定）
-    var activeCategory: BrushCategory = .pen
+    var activeCategory: BrushCategory = .pen { didSet { if activeCategory != oldValue { revision += 1 } } }
+    /// 筆刷、目前選的那支、筆還是螢光筆，每改一次就加一（見 NotebookViewController.toolInputs）
+    private(set) var revision = 0
     private let key = "brushPresets.v1"
 
     var presets: [BrushPreset] { presets(activeCategory) }
@@ -225,6 +231,7 @@ final class BrushStore {
     }
 
     private func load() {
+        revision += 1
         currentIDs = [:]
         if let data = UserDefaults.standard.data(forKey: key),
            let saved = try? JSONDecoder().decode([BrushPreset].self, from: data), !saved.isEmpty {
@@ -244,6 +251,7 @@ final class BrushStore {
     }
 
     private func persist() {
+        revision += 1
         if let data = try? JSONEncoder().encode(allPresets) {
             UserDefaults.standard.set(data, forKey: key)
         }
@@ -282,6 +290,7 @@ final class BrushStore {
         guard widths.indices.contains(slot) else { return }
         widths[slot] = min(max(width, style.widthRange.lowerBound), style.widthRange.upperBound)
         UserDefaults.standard.set(widths.map { Double($0) }, forKey: "styleWidths.\(style.rawValue)")
+        revision += 1
     }
 
     func update(_ preset: BrushPreset) {

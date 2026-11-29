@@ -74,17 +74,25 @@ final class EditorSettings {
 
     private func bool(_ key: String, _ def: Bool) -> Bool { d.object(forKey: key) as? Bool ?? def }
 
+    /// 每改一個設定就加一（切回分頁時看設定有沒有在別的分頁改過，見 NotebookViewController.toolInputs）
+    private(set) var revision = 0
+
+    private func save(_ value: Any?, forKey key: String) {
+        d.set(value, forKey: key)
+        revision += 1
+    }
+
     var fingerDrawing: Bool {
         get { bool("fingerDrawing", false) }
-        set { d.set(newValue, forKey: "fingerDrawing") }
+        set { save(newValue, forKey: "fingerDrawing") }
     }
     var smartHighlight: Bool {
         get { bool("smartHighlight", true) }
-        set { d.set(newValue, forKey: "smartHighlight") }
+        set { save(newValue, forKey: "smartHighlight") }
     }
     var pixelEraser: Bool {
         get { bool("pixelEraser", false) }
-        set { d.set(newValue, forKey: "pixelEraser") }
+        set { save(newValue, forKey: "pixelEraser") }
     }
     /// 局部擦除的三個大小（舊版的大小取最接近的）
     static let eraserSizes: [CGFloat] = [16, 32, 60]
@@ -93,76 +101,76 @@ final class EditorSettings {
             let v = d.object(forKey: "eraserWidth") as? CGFloat ?? 16
             return Self.eraserSizes.min { abs($0 - v) < abs($1 - v) } ?? 16
         }
-        set { d.set(newValue, forKey: "eraserWidth") }
+        set { save(newValue, forKey: "eraserWidth") }
     }
     /// 畫線停住變直線／圖形
     var shapeSnap: Bool {
         get { bool("shapeSnap", true) }
-        set { d.set(newValue, forKey: "shapeSnap") }
+        set { save(newValue, forKey: "shapeSnap") }
     }
     var eraserAutoReturn: Bool {
         get { bool("eraserAutoReturn", false) }
-        set { d.set(newValue, forKey: "eraserAutoReturn") }
+        set { save(newValue, forKey: "eraserAutoReturn") }
     }
     /// Apple Pencil 筆身點兩下時，在筆尖旁顯示調色盤小圖示
     var paletteOnDoubleTap: Bool {
         get { bool("paletteOnDoubleTap", false) }
-        set { d.set(newValue, forKey: "paletteOnDoubleTap") }
+        set { save(newValue, forKey: "paletteOnDoubleTap") }
     }
     /// 手掌防誤觸："right"（右手寫字）、"left"（左手寫字）、"off"
     var palmRejection: String {
         get { d.string(forKey: "palmRejection") ?? "right" }
-        set { d.set(newValue, forKey: "palmRejection") }
+        set { save(newValue, forKey: "palmRejection") }
     }
     /// 手勢標記學習模式：碰完頁面時問是手指還是手掌（見 PalmLabeling）
     var palmLabeling: Bool {
         get { bool("palmLabeling", false) }
-        set { d.set(newValue, forKey: "palmLabeling") }
+        set { save(newValue, forKey: "palmLabeling") }
     }
     var captureFreeform: Bool {
         get { bool("captureFreeform", false) }
-        set { d.set(newValue, forKey: "captureFreeform") }
+        set { save(newValue, forKey: "captureFreeform") }
     }
     /// 「筆」用自製筆刷（照原始取樣點畫，不圓滑；見 InkEngine.swift）。預設打開，可以在「⋯」改回 PencilKit
     /// Pencil Pro 按壓："palette"＝叫出調色盤；其他是工具列的工具（squeezeKey）
     var squeezeAction: String {
         get { d.string(forKey: "squeezeAction") ?? "palette" }
-        set { d.set(newValue, forKey: "squeezeAction") }
+        set { save(newValue, forKey: "squeezeAction") }
     }
     static func squeezeKey(_ t: EditorTool) -> String { String(describing: t) }
     /// 畫元件的橡皮擦：只擦掉碰到的那一段（關掉＝整條擦掉）
     var symbolPartialErase: Bool {
         get { bool("symbolPartialErase", false) }
-        set { d.set(newValue, forKey: "symbolPartialErase") }
+        set { save(newValue, forKey: "symbolPartialErase") }
     }
     var customInk: Bool {
         get { bool("customInk", true) }
-        set { d.set(newValue, forKey: "customInk") }
+        set { save(newValue, forKey: "customInk") }
     }
     /// 電路圖放完元件留在放置模式；關掉的話放好就回到選取
     var circuitContinuousPlace: Bool {
         get { bool("circuitContinuousPlace", true) }
-        set { d.set(newValue, forKey: "circuitContinuousPlace") }
+        set { save(newValue, forKey: "circuitContinuousPlace") }
     }
     /// 電路圖用 Pencil 圈選的方式：default 順時針窗選、逆時針交集；reversed 反過來；window 只有窗選；crossing 只有交集
     var circuitLassoMode: String {
         get { d.string(forKey: "circuitLassoMode") ?? "default" }
-        set { d.set(newValue, forKey: "circuitLassoMode") }
+        set { save(newValue, forKey: "circuitLassoMode") }
     }
     /// 電路元件自動編號（R1、R2…，每一頁各自從 1 開始）；預設關
     var circuitAutoNumber: Bool {
         get { bool("circuitAutoNumber", false) }
-        set { d.set(newValue, forKey: "circuitAutoNumber") }
+        set { save(newValue, forKey: "circuitAutoNumber") }
     }
     /// 電路圖的橡皮擦擦完一筆就切回原本的模式（選取、接線或放置元件）
     var circuitEraserAutoReturn: Bool {
         get { bool("circuitEraserAutoReturn", false) }
-        set { d.set(newValue, forKey: "circuitEraserAutoReturn") }
+        set { save(newValue, forKey: "circuitEraserAutoReturn") }
     }
     /// 電路元件庫放左邊；預設放下面
     var circuitLibraryOnLeft: Bool {
         get { bool("circuitLibraryOnLeft", false) }
-        set { d.set(newValue, forKey: "circuitLibraryOnLeft") }
+        set { save(newValue, forKey: "circuitLibraryOnLeft") }
     }
 }
 
@@ -254,6 +262,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var pencilDown = false
     var lastPencilTime: CFTimeInterval = 0
     var palmBlocker: PalmBlocker!
+    /// 上次 applyTool 時的共用設定版本（見 didBecomeActiveTab）
+    var appliedToolInputs: ToolInputs?
     /// Pencil 點兩下、按壓（見 setShownAsTab）
     var pencilInteraction: UIPencilInteraction?
     /// 手勢標記學習模式（見 PalmLabeling）
@@ -644,8 +654,22 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         pinOverlay.reloadIfChanged()
         let pins = CACurrentMediaTime() - t
         t = CACurrentMediaTime()
-        applyTool()
-        DebugLog.add(String(format: "tab active ms: pins=%.0f tool=%.0f", pins * 1000, (CACurrentMediaTime() - t) * 1000))
+        // 工具列、筆刷只看這些設定：藏起來的時候都沒改過，上次排好的就是對的（重建子工具列要 15～30ms）。
+        // 照片、貼紙的列表看的是相簿和貼紙庫，可能隨時變：照樣重新整理
+        let same = appliedToolInputs == toolInputs && tool != .image && tool != .sticker
+        if !same { applyTool() }
+        DebugLog.add(String(format: "tab active ms: pins=%.0f tool=%.0f%@", pins * 1000, (CACurrentMediaTime() - t) * 1000, same ? " (unchanged)" : ""))
+    }
+
+    /// applyTool 用到的、所有分頁共用的設定（筆刷、喜歡的顏色、編輯設定）的版本
+    struct ToolInputs: Equatable {
+        var settings: Int
+        var brushes: Int
+        var colors: Int
+    }
+
+    var toolInputs: ToolInputs {
+        ToolInputs(settings: settings.revision, brushes: BrushStore.shared.revision, colors: FavoriteColors.revision)
     }
 
     /// 分頁切走時藏起來（留在畫面裡，切回來不用重建）、切回來時顯示。

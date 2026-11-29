@@ -130,6 +130,71 @@ final class TabSwitchSpeedTests: XCTestCase {
         XCTAssertEqual(ea.pencilInteraction?.isEnabled, true)
     }
 
+    /// 兩本空白的分頁，回傳（第一本、第二本、分頁容器），開著第一本
+    private func twoPlainTabs() throws -> (UUID, UUID, TabsViewController) {
+        func plain(_ title: String) -> UUID {
+            let id = LibraryStore.shared.createNotebook(title: title, folder: nil, paper: .blank, landscape: false).id
+            ids.append(id)
+            return id
+        }
+        let a = plain("A"), b = plain("B")
+        TabStore.shared.open(b, page: nil)
+        TabStore.shared.open(a, page: nil)
+        let tabs = TabsViewController()
+        window.rootViewController = tabs
+        window.makeKeyAndVisible()
+        tabs.view.layoutIfNeeded()
+        spin(0.3)
+        return (a, b, tabs)
+    }
+
+    /// 什麼都沒改就切回來：工具列不重建（重建要 15～30ms）
+    func testSwitchingBackWithoutChangesKeepsTheToolbar() throws {
+        let (a, b, tabs) = try twoPlainTabs()
+        let ea = try XCTUnwrap(tabs.shownEditor)
+        // 第一次打開 B（B 自己排工具列）之後，兩本都排過了
+        _ = switchTab(to: b, tabs)
+        _ = switchTab(to: a, tabs)
+        let bar = ea.subBarStack.arrangedSubviews
+        XCTAssertFalse(bar.isEmpty)
+        _ = switchTab(to: b, tabs)
+        _ = switchTab(to: a, tabs)
+        XCTAssertTrue(tabs.shownEditor === ea)
+        XCTAssertEqual(ea.subBarStack.arrangedSubviews.count, bar.count)
+        XCTAssertTrue(zip(ea.subBarStack.arrangedSubviews, bar).allSatisfy { $0 === $1 }, "工具列還是同一組按鈕")
+    }
+
+    /// 在別的分頁改了設定、換了筆刷：切回來要跟上
+    func testSettingsChangedInAnotherTabShowWhenSwitchingBack() throws {
+        let s = EditorSettings.shared
+        let finger = s.fingerDrawing
+        defer { s.fingerDrawing = finger }
+        let (a, b, tabs) = try twoPlainTabs()
+        let ea = try XCTUnwrap(tabs.shownEditor)
+        ea.setTool(.pen)
+        _ = switchTab(to: b, tabs)
+        let eb = try XCTUnwrap(tabs.shownEditor)
+        // 在 B 用選單打開「用手指書寫」（選單做的事：改設定，套用到正在看的那本）
+        s.fingerDrawing = !finger
+        eb.applyTool()
+        let bar = ea.subBarStack.arrangedSubviews
+        _ = switchTab(to: a, tabs)
+        XCTAssertEqual(ea.canvas.drawingPolicy, !finger ? .anyInput : .pencilOnly, "A 也改用新的設定")
+        XCTAssertFalse(zip(ea.subBarStack.arrangedSubviews, bar).allSatisfy { $0 === $1 }, "設定改過：工具列重新排")
+
+        // 在 B 換了一支筆：A 的筆也是那一支
+        _ = switchTab(to: b, tabs)
+        let other = try XCTUnwrap(BrushStore.shared.presets(.pen).first { $0.id != BrushStore.shared.current(.pen).id })
+        let before = BrushStore.shared.current(.pen).id
+        defer { BrushStore.shared.select(before) }
+        BrushStore.shared.select(other.id)
+        eb.applyTool()
+        let bar2 = ea.subBarStack.arrangedSubviews
+        _ = switchTab(to: a, tabs)
+        XCTAssertEqual(BrushStore.shared.current.id, other.id)
+        XCTAssertFalse(zip(ea.subBarStack.arrangedSubviews, bar2).allSatisfy { $0 === $1 }, "筆刷換過：工具列重新排")
+    }
+
     /// 切走之前剛寫了一筆（自動存檔還沒跑）：這次要存，存好的內容要對
     func testSwitchingRightAfterWritingStillSavesTheNewStroke() throws {
         let a = try heavyNotebook("A"), b = try heavyNotebook("B")
