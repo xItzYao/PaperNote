@@ -322,9 +322,25 @@ extension UITouch {
 /// 手掌防誤觸：判定為手掌的觸碰一出現就「辨識成功」，讓畫布的捲動、縮放無法開始。
 /// 不攔截 Pencil，也不影響 PencilKit 書寫。
 final class PalmBlocker: UIGestureRecognizer {
+    /// 頁面捲到哪裡、放大多少
+    struct CanvasPosition: Equatable {
+        var offset: CGPoint
+        var zoom: CGFloat
+    }
+
     /// 觸碰、連它在內螢幕上同時按著幾個手指觸碰
     var isPalm: ((UITouch, Int) -> Bool)?
+    /// 按下時當成手指、移動中變大才認出是手掌（見 NotebookViewController.isLatePalm）
+    var isLatePalm: ((UITouch) -> Bool)?
+    /// 頁面現在的位置：手指按下時記下來
+    var canvasPosition: (() -> CanvasPosition)?
+    /// 手指捲動、縮放到一半認出是手掌：把頁面放回按下時的位置
+    var onLatePalm: ((CanvasPosition) -> Void)?
     private var palmTouches = Set<UITouch>()
+    /// 按下時當成手指的觸碰（捲動、縮放照常，邊看它會不會變大）
+    private var fingers = Set<UITouch>()
+    /// 這一下第一個手指按下時頁面的位置
+    private var fingersStart: CanvasPosition?
     /// 現在有手掌壓在螢幕上（這時候頁面不能捲動）
     var holdingPalm: Bool { !palmTouches.isEmpty }
 
@@ -341,9 +357,15 @@ final class PalmBlocker: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         Self.lastTouchCount = event.allTouches?.count ?? 0
         let together = event.allTouches?.filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
+        // 放開的消息沒送來的觸碰（見 UITouch.isOver）：已經不在螢幕上
+        fingers = fingers.filter { !$0.isOver(in: event) }
+        if fingers.isEmpty { fingersStart = nil }
         for t in touches {
             if isPalm?(t, max(together, 1)) == true {
                 palmTouches.insert(t)
+            } else if palmTouches.isEmpty, t.type == .direct {
+                if fingers.isEmpty { fingersStart = canvasPosition?() }
+                fingers.insert(t)
             } else if palmTouches.isEmpty {
                 ignore(t, for: event)
             }
@@ -352,23 +374,34 @@ final class PalmBlocker: UIGestureRecognizer {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if palmTouches.isEmpty, let late = touches.first(where: { fingers.contains($0) && isLatePalm?($0) == true }) {
+            fingers.remove(late)
+            palmTouches.insert(late)
+            if let start = fingersStart { onLatePalm?(start) }
+            if state == .possible { state = .began }
+            return
+        }
         if state == .began || state == .changed { state = .changed }
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        palmTouches.subtract(touches)
-        guard palmTouches.isEmpty else { return }
-        state = (state == .began || state == .changed) ? .ended : .failed
-    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, cancelled: false) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, cancelled: true) }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    private func lift(_ touches: Set<UITouch>, cancelled: Bool) {
         palmTouches.subtract(touches)
+        fingers.subtract(touches)
         guard palmTouches.isEmpty else { return }
-        state = (state == .began || state == .changed) ? .cancelled : .failed
+        if state == .began || state == .changed {
+            state = cancelled ? .cancelled : .ended
+        } else if fingers.isEmpty {
+            state = .failed
+        }
     }
 
     override func reset() {
         super.reset()
         palmTouches.removeAll()
+        fingers.removeAll()
+        fingersStart = nil
     }
 }
