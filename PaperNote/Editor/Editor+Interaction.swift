@@ -166,7 +166,8 @@ extension NotebookViewController: UIGestureRecognizerDelegate {
     /// 這個手指觸碰是不是手掌（寫字時壓在螢幕上的手）。together：連這個在內，螢幕上同時按著幾個手指觸碰。
     /// 觸碰半徑是一格一格的（31.3、41.7、52.1、62.6、73.0…）。實機紀錄：手指（含用指腹滑）最大 52.1；
     /// 手掌常常只回報 31～62，一個觸碰分不出來，但手掌放下去是好幾個觸碰一起出現。
-    /// 不看筆離開多久：筆離開螢幕之後才放下的一兩根手指，一律可以捲動、縮放（常常手一拿開就縮放剛寫的字）。
+    /// 筆離開螢幕之後才放下的一兩根手指，原則上可以捲動、縮放（常常手一拿開就縮放剛寫的字），
+    /// 只有「剛寫完、落在寫字那隻手那邊很遠」的才是手掌（見 palmSideDistance）。
     /// 寫字時就壓著的手，PalmBlocker 會一直把它當手掌到它離開為止
     func isPalmTouch(_ t: UITouch, together: Int = 1) -> Bool {
         let mode = settings.palmRejection
@@ -174,10 +175,22 @@ extension NotebookViewController: UIGestureRecognizerDelegate {
         // 比手指大一格以上：手掌（手指壓得再用力也沒超過 52.1）
         if t.majorRadius >= 60 { return true }
         // 筆尖正在接觸螢幕（超過 3 秒沒收到筆尖移動就不算「正在寫字」，避免狀態卡住讓頁面一直沒反應）
-        if pencilDown && CACurrentMediaTime() - lastPencilTime < 3 { return true }
+        let since = CACurrentMediaTime() - lastPencilTime
+        if pencilDown && since < 3 { return true }
         // 三個以上一起按下：整個手放上去（畫布沒有三指的手勢）
-        return together >= 3
+        if together >= 3 { return true }
+        // 手勢標記資料（12/1，右手）：漏掉的手掌多半是 41.7、52.1 單獨一個，筆離開幾秒內，
+        // 落在最後一筆字右邊 250～900pt（手腕、小指側）；手指（捲動、縮放剛寫的字）在筆尖附近或另一邊，
+        // 標記的 56 個手指沒有一個「41.7 以上、寫字那邊超過 200pt、10 秒內」
+        guard t.majorRadius >= 41, since < Self.palmSideSeconds, let pen = lastPencilPoint else { return false }
+        let dx = t.location(in: view).x - pen.x
+        return (mode == "left" ? -dx : dx) > Self.palmSideDistance
     }
+
+    /// 剛寫完多久之內，寫字那隻手那邊的觸碰算手掌（見 isPalmTouch）
+    static let palmSideSeconds: CFTimeInterval = 10
+    /// 離最後筆尖多遠（往寫字那隻手那邊）算手掌：手指縮放剛寫的字，第二根手指大約在右邊 180pt
+    static let palmSideDistance: CGFloat = 200
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         // 手掌只擋畫布的捲動與縮放，其他手勢（含 PencilKit 書寫）照常

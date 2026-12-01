@@ -136,4 +136,53 @@ final class PalmRejectionTests: XCTestCase {
         editor.palmBlocker.touchesEnded(hand, with: FakeEvent(hand))
     }
 
+    /// 回報的問題（12/1，開著右手防誤觸用手勢標記收的資料）：31 個手掌只擋到 17 個。
+    /// 漏掉的手掌半徑 41.7、52.1（跟手指一樣大），只有一個觸碰，筆離開不到幾秒，落在最後一筆字右邊很遠
+    /// （下面是標記資料裡漏掉的手掌：半徑、筆離開幾秒、離最後筆尖的位置）
+    func testSmallPalmFarOnTheWritingHandSideRightAfterWritingIsBlocked() {
+        let missed: [(CGFloat, CFTimeInterval, CGPoint)] = [
+            (52.1, 4.06, CGPoint(x: 660.5, y: -87.5)),
+            (52.1, 1.92, CGPoint(x: 264, y: -158)),
+            (52.1, 0.60, CGPoint(x: 898, y: -333.5)),
+            (41.7, 0.96, CGPoint(x: 352.5, y: 166.5)),
+            (41.7, 1.76, CGPoint(x: 426.5, y: -63.5)),
+            (52.1, 6.12, CGPoint(x: 473.5, y: 233.5)),
+        ]
+        let pen = CGPoint(x: 500, y: 600)
+        for (r, since, d) in missed {
+            pencilLifted(since, at: pen)
+            let palm = FakeTouch(type: .direct, radius: r, location: CGPoint(x: pen.x + d.x, y: pen.y + d.y))
+            XCTAssertTrue(editor.isPalmTouch(palm), "筆離開 \(since) 秒、在筆尖 \(d)、半徑 \(r) 的手掌沒被擋")
+        }
+    }
+
+    /// 同一份資料裡的手指：半徑 41.7 以上、在右邊或剛寫完，但不是「剛寫完又在右邊很遠」，都要照樣捲動、縮放
+    func testFingersInTheLabeledDataStillScroll() {
+        let fingers: [(CGFloat, CFTimeInterval, CGPoint, Int)] = [
+            (41.7, 14.0, CGPoint(x: 581, y: 50.5), 2),     // 右邊很遠，但已經 14 秒沒寫
+            (41.7, 0.4, CGPoint(x: -244.5, y: 331), 2),    // 剛寫完，在筆的左邊
+            (41.7, 2.6, CGPoint(x: -156, y: 349.5), 1),
+            (41.7, 12.8, CGPoint(x: 121, y: 230.5), 2),
+            (52.1, 58.7, CGPoint(x: 239.5, y: 171.5), 2),
+            (41.7, 57.6, CGPoint(x: 497.5, y: -44), 1),
+            (31.3, 0.5, CGPoint(x: 400, y: 100), 1),       // 手指常見的 31.3：右邊也照樣是手指
+        ]
+        let pen = CGPoint(x: 500, y: 600)
+        for (r, since, d, together) in fingers {
+            pencilLifted(since, at: pen)
+            let finger = FakeTouch(type: .direct, radius: r, location: CGPoint(x: pen.x + d.x, y: pen.y + d.y))
+            XCTAssertFalse(editor.isPalmTouch(finger, together: together), "筆離開 \(since) 秒、在筆尖 \(d)、半徑 \(r) 的手指被當成手掌")
+        }
+    }
+
+    /// 左手寫字：手掌在筆的左邊，規則左右相反
+    func testLeftHandedPalmIsOnTheLeftOfThePen() {
+        EditorSettings.shared.palmRejection = "left"
+        let pen = CGPoint(x: 700, y: 600)
+        pencilLifted(1.0, at: pen)
+        XCTAssertTrue(editor.isPalmTouch(FakeTouch(type: .direct, radius: 52.1, location: CGPoint(x: pen.x - 400, y: pen.y + 100))))
+        XCTAssertFalse(editor.isPalmTouch(FakeTouch(type: .direct, radius: 52.1, location: CGPoint(x: pen.x + 400, y: pen.y + 100))),
+                       "左手寫字時，筆右邊的觸碰是另一隻手的手指")
+    }
+
 }
