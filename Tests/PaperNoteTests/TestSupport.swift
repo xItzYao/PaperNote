@@ -23,7 +23,7 @@ extension UIViewController {
 /// 測試用的觸碰（只用到種類、大小、位置）
 final class FakeTouch: UITouch {
     private let kind: UITouch.TouchType
-    private let radius: CGFloat
+    var radius: CGFloat
     var point: CGPoint
     var fakePhase: UITouch.Phase = .began
 
@@ -38,6 +38,7 @@ final class FakeTouch: UITouch {
     override var majorRadius: CGFloat { radius }
     override var phase: UITouch.Phase { fakePhase }
     override func location(in view: UIView?) -> CGPoint { point }
+    override func preciseLocation(in view: UIView?) -> CGPoint { point }
     override var view: UIView? { nil }
 }
 

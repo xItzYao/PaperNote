@@ -106,9 +106,19 @@ final class TabsViewController: UIViewController {
         show(id)
     }
 
-    /// 現在顯示的筆記本
-    var shownNotebookID: UUID? {
-        children.compactMap { $0 as? NotebookViewController }.first?.session.id
+    /// 現在顯示的筆記本（載入的分頁都留在畫面裡，沒在看的藏起來）
+    var shownNotebookID: UUID? { shownEditor?.session.id }
+
+    var shownEditor: NotebookViewController? {
+        children.compactMap { $0 as? NotebookViewController }.first { !$0.view.isHidden }
+    }
+
+    /// 編輯畫面拿出分頁容器（關閉、釋放的時候）
+    private func detach(_ e: NotebookViewController) {
+        guard e.parent != nil else { return }
+        e.willMove(toParent: nil)
+        e.view.removeFromSuperview()
+        e.removeFromParent()
     }
 
     private func show(_ id: UUID) {
@@ -117,11 +127,21 @@ final class TabsViewController: UIViewController {
             if let next = store.state.active { show(next) } else { exitToLibrary() }
             return
         }
-        for (other, e) in editors where other != id && e.parent != nil {
+        // 除錯紀錄：切分頁每一段花多久（回報過切分頁要等一秒）
+        var t = CACurrentMediaTime()
+        var laps: [String] = []
+        func lap(_ name: String) {
+            let now = CACurrentMediaTime()
+            laps.append(String(format: "%@=%.0f", name, (now - t) * 1000))
+            t = now
+        }
+        // 切走的分頁：存檔、藏起來。不拿出畫面：放回視窗要重建整個編輯畫面（PencilKit 的畫布、每一頁），
+        // 每次切回來要多花 50～70ms
+        for (other, e) in editors where other != id && e.parent != nil && !e.view.isHidden {
             e.saveAndRememberPage()
-            e.willMove(toParent: nil)
-            e.view.removeFromSuperview()
-            e.removeFromParent()
+            lap("save")
+            e.setShownAsTab(false)
+            lap("hide")
         }
         if vc.parent == nil {
             addChild(vc)
@@ -135,13 +155,20 @@ final class TabsViewController: UIViewController {
             ])
             vc.didMove(toParent: self)
         }
+        vc.setShownAsTab(true)
+        container.bringSubviewToFront(vc.view)
+        lap("attach")
         if let page = store.pendingPage.removeValue(forKey: id) { vc.jump(toPageID: page) }
         vc.didBecomeActiveTab()
+        lap("activate")
         store.activate(id)
         recent.removeAll { $0 == id }
         recent.insert(id, at: 0)
         evictIfNeeded()
+        lap("evict")
         rebuildTabs()
+        lap("tabs+layout")
+        DebugLog.add("tab switch ms: " + laps.joined(separator: " "))
     }
 
     private func editor(for id: UUID) -> NotebookViewController? {
@@ -158,18 +185,17 @@ final class TabsViewController: UIViewController {
     /// 只保留最近用過的幾本在記憶體中，其他存檔後釋放
     private func evictIfNeeded() {
         while recent.count > maxLoaded, let old = recent.popLast() {
-            if let e = editors.removeValue(forKey: old) { e.prepareForClose() }
+            if let e = editors.removeValue(forKey: old) {
+                e.prepareForClose()
+                detach(e)
+            }
         }
     }
 
     private func closeTab(_ id: UUID) {
         if let e = editors.removeValue(forKey: id) {
             e.prepareForClose()
-            if e.parent != nil {
-                e.willMove(toParent: nil)
-                e.view.removeFromSuperview()
-                e.removeFromParent()
-            }
+            detach(e)
         }
         recent.removeAll { $0 == id }
         if let next = store.close(id) {
@@ -181,11 +207,7 @@ final class TabsViewController: UIViewController {
 
     func exitToLibrary() {
         for e in editors.values { e.prepareForClose() }
-        for e in editors.values where e.parent != nil {
-            e.willMove(toParent: nil)
-            e.view.removeFromSuperview()
-            e.removeFromParent()
-        }
+        for e in editors.values { detach(e) }
         editors = [:]
         recent = []
         onExit?()
@@ -335,7 +357,7 @@ final class TabsViewController: UIViewController {
             guard let self else { return }
             for (other, e) in self.editors where other != id {
                 e.prepareForClose()
-                if e.parent != nil { e.willMove(toParent: nil); e.view.removeFromSuperview(); e.removeFromParent() }
+                self.detach(e)
                 self.editors[other] = nil
             }
             self.recent = self.recent.filter { $0 == id }
@@ -368,7 +390,7 @@ final class TabsViewController: UIViewController {
                 for id in ids {
                     if let e = self.editors.removeValue(forKey: id) {
                         e.prepareForClose()
-                        if e.parent != nil { e.willMove(toParent: nil); e.view.removeFromSuperview(); e.removeFromParent() }
+                        self.detach(e)
                     }
                 }
                 self.recent.removeAll { ids.contains($0) }

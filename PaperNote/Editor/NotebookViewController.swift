@@ -74,17 +74,25 @@ final class EditorSettings {
 
     private func bool(_ key: String, _ def: Bool) -> Bool { d.object(forKey: key) as? Bool ?? def }
 
+    /// 每改一個設定就加一（切回分頁時看設定有沒有在別的分頁改過，見 NotebookViewController.toolInputs）
+    private(set) var revision = 0
+
+    private func save(_ value: Any?, forKey key: String) {
+        d.set(value, forKey: key)
+        revision += 1
+    }
+
     var fingerDrawing: Bool {
         get { bool("fingerDrawing", false) }
-        set { d.set(newValue, forKey: "fingerDrawing") }
+        set { save(newValue, forKey: "fingerDrawing") }
     }
     var smartHighlight: Bool {
         get { bool("smartHighlight", true) }
-        set { d.set(newValue, forKey: "smartHighlight") }
+        set { save(newValue, forKey: "smartHighlight") }
     }
     var pixelEraser: Bool {
         get { bool("pixelEraser", false) }
-        set { d.set(newValue, forKey: "pixelEraser") }
+        set { save(newValue, forKey: "pixelEraser") }
     }
     /// 局部擦除的三個大小（舊版的大小取最接近的）
     static let eraserSizes: [CGFloat] = [16, 32, 60]
@@ -93,71 +101,71 @@ final class EditorSettings {
             let v = d.object(forKey: "eraserWidth") as? CGFloat ?? 16
             return Self.eraserSizes.min { abs($0 - v) < abs($1 - v) } ?? 16
         }
-        set { d.set(newValue, forKey: "eraserWidth") }
+        set { save(newValue, forKey: "eraserWidth") }
     }
     /// 畫線停住變直線／圖形
     var shapeSnap: Bool {
         get { bool("shapeSnap", true) }
-        set { d.set(newValue, forKey: "shapeSnap") }
+        set { save(newValue, forKey: "shapeSnap") }
     }
     var eraserAutoReturn: Bool {
         get { bool("eraserAutoReturn", false) }
-        set { d.set(newValue, forKey: "eraserAutoReturn") }
+        set { save(newValue, forKey: "eraserAutoReturn") }
     }
     /// Apple Pencil 筆身點兩下時，在筆尖旁顯示調色盤小圖示
     var paletteOnDoubleTap: Bool {
         get { bool("paletteOnDoubleTap", false) }
-        set { d.set(newValue, forKey: "paletteOnDoubleTap") }
+        set { save(newValue, forKey: "paletteOnDoubleTap") }
     }
     /// 手掌防誤觸："right"（右手寫字）、"left"（左手寫字）、"off"
     var palmRejection: String {
         get { d.string(forKey: "palmRejection") ?? "right" }
-        set { d.set(newValue, forKey: "palmRejection") }
+        set { save(newValue, forKey: "palmRejection") }
     }
     var captureFreeform: Bool {
         get { bool("captureFreeform", false) }
-        set { d.set(newValue, forKey: "captureFreeform") }
+        set { save(newValue, forKey: "captureFreeform") }
     }
     /// 「筆」用自製筆刷（照原始取樣點畫，不圓滑；見 InkEngine.swift）。預設打開，可以在「⋯」改回 PencilKit
     /// Pencil Pro 按壓："palette"＝叫出調色盤；其他是工具列的工具（squeezeKey）
     var squeezeAction: String {
         get { d.string(forKey: "squeezeAction") ?? "palette" }
-        set { d.set(newValue, forKey: "squeezeAction") }
+        set { save(newValue, forKey: "squeezeAction") }
     }
     static func squeezeKey(_ t: EditorTool) -> String { String(describing: t) }
     /// 畫元件的橡皮擦：只擦掉碰到的那一段（關掉＝整條擦掉）
     var symbolPartialErase: Bool {
         get { bool("symbolPartialErase", false) }
-        set { d.set(newValue, forKey: "symbolPartialErase") }
+        set { save(newValue, forKey: "symbolPartialErase") }
     }
     var customInk: Bool {
         get { bool("customInk", true) }
-        set { d.set(newValue, forKey: "customInk") }
+        set { save(newValue, forKey: "customInk") }
     }
     /// 電路圖放完元件留在放置模式；關掉的話放好就回到選取
     var circuitContinuousPlace: Bool {
         get { bool("circuitContinuousPlace", true) }
-        set { d.set(newValue, forKey: "circuitContinuousPlace") }
+        set { save(newValue, forKey: "circuitContinuousPlace") }
     }
     /// 電路圖用 Pencil 圈選的方式：default 順時針窗選、逆時針交集；reversed 反過來；window 只有窗選；crossing 只有交集
     var circuitLassoMode: String {
         get { d.string(forKey: "circuitLassoMode") ?? "default" }
-        set { d.set(newValue, forKey: "circuitLassoMode") }
+        set { save(newValue, forKey: "circuitLassoMode") }
     }
     /// 電路元件自動編號（R1、R2…，每一頁各自從 1 開始）；預設關
     var circuitAutoNumber: Bool {
         get { bool("circuitAutoNumber", false) }
-        set { d.set(newValue, forKey: "circuitAutoNumber") }
+        set { save(newValue, forKey: "circuitAutoNumber") }
     }
     /// 電路圖的橡皮擦擦完一筆就切回原本的模式（選取、接線或放置元件）
     var circuitEraserAutoReturn: Bool {
         get { bool("circuitEraserAutoReturn", false) }
-        set { d.set(newValue, forKey: "circuitEraserAutoReturn") }
+        set { save(newValue, forKey: "circuitEraserAutoReturn") }
     }
     /// 電路元件庫放左邊；預設放下面
     var circuitLibraryOnLeft: Bool {
         get { bool("circuitLibraryOnLeft", false) }
-        set { d.set(newValue, forKey: "circuitLibraryOnLeft") }
+        set { save(newValue, forKey: "circuitLibraryOnLeft") }
     }
 }
 
@@ -217,6 +225,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     /// 畫布上次從各頁組起來、或拆回各頁時，每頁（畫布座標）的筆跡指紋。沒變的頁不重拆：
     /// 拆的時候座標要減回去，小數可能差一點點，存檔就會以為每一頁都改過
     var committedInk: [UUID: Data] = [:]
+    /// 上次拆回各頁之後，畫布上的筆跡變過（見 canvasViewDrawingDidChange）
+    var canvasInkChanged = true
     var saveWorkItem: DispatchWorkItem?
     var keyboardInset: CGFloat = 0
 
@@ -247,6 +257,10 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var pencilDown = false
     var lastPencilTime: CFTimeInterval = 0
     var palmBlocker: PalmBlocker!
+    /// 上次 applyTool 時的共用設定版本（見 didBecomeActiveTab）
+    var appliedToolInputs: ToolInputs?
+    /// Pencil 點兩下、按壓（見 setShownAsTab）
+    var pencilInteraction: UIPencilInteraction?
     // 電路圖
     var circuitMode: CircuitMode = .select
     var circuitTarget: ElementRef?
@@ -265,6 +279,9 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     /// UI 測試讀得到的除錯資訊（手指按下時卡住的手勢、畫布捲到哪裡）
     var uiTestDump: UILabel?
     var uiTestOffset: UILabel?
+    /// UI 測試：手指放開之後每次捲動的位置（看放開後有沒有來回跳）
+    var uiTestScrollTrace: UILabel?
+    var scrollTrace: [String]?
     /// UI 測試：PencilKit 筆跡的數量、最近的除錯紀錄、最後一筆 PencilKit 筆跡的墨水
     var uiTestStrokes: UILabel?
     var uiTestLog: UILabel?
@@ -435,6 +452,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         view.addInteraction(pencil)
+        pencilInteraction = pencil
 
         pinOverlay.frame = view.bounds
         pinOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -463,6 +481,12 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             o.isAccessibilityElement = true
             view.addSubview(o)
             uiTestOffset = o
+            let st = UILabel(frame: CGRect(x: 2, y: 2, width: 2, height: 2))
+            st.accessibilityIdentifier = "scrollTrace"
+            st.accessibilityLabel = "-"
+            st.isAccessibilityElement = true
+            view.addSubview(st)
+            uiTestScrollTrace = st
             for (i, id) in ["pkStrokes", "debugTail", "pkInk", "tablePoint"].enumerated() {
                 let l = UILabel(frame: CGRect(x: 0, y: 4 + 2 * CGFloat(i), width: 2, height: 2))
                 l.accessibilityIdentifier = id
@@ -518,12 +542,13 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         ])
 
         pagesContainer.backgroundColor = .clear
-        overlay.frame = .zero
-        pagesContainer.addSubview(overlay)
         canvas.insertSubview(pagesContainer, at: 0)
         inkContainer.backgroundColor = .clear
         inkContainer.isUserInteractionEnabled = false
         canvas.addSubview(inkContainer)
+        // 套索、選取框、橡皮擦的圓圈：放在自製筆刷的字上面（inkContainer 又在 PencilKit 的筆跡上面），不會被筆跡蓋住
+        overlay.frame = .zero
+        inkContainer.addSubview(overlay)
 
         editMenu = UIEditMenuInteraction(delegate: self)
         canvas.addInteraction(editMenu)
@@ -614,11 +639,36 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         BackupManager.shared.notebookClosed()
     }
 
-    /// 切回這個分頁時：重新載入貼圖（可能在其他分頁新增過）
+    /// 切回這個分頁時：釘選的圖片（可能在其他分頁新增、移動過）、工具列（筆刷、設定在其他分頁改過）跟上
     func didBecomeActiveTab() {
         guard isViewLoaded else { return }
-        pinOverlay.reload()
-        applyTool()
+        var t = CACurrentMediaTime()
+        pinOverlay.reloadIfChanged()
+        let pins = CACurrentMediaTime() - t
+        t = CACurrentMediaTime()
+        // 工具列、筆刷只看這些設定：藏起來的時候都沒改過，上次排好的就是對的（重建子工具列要 15～30ms）。
+        // 照片、貼紙的列表看的是相簿和貼紙庫，可能隨時變：照樣重新整理
+        let same = appliedToolInputs == toolInputs && tool != .image && tool != .sticker
+        if !same { applyTool() }
+        DebugLog.add(String(format: "tab active ms: pins=%.0f tool=%.0f%@", pins * 1000, (CACurrentMediaTime() - t) * 1000, same ? " (unchanged)" : ""))
+    }
+
+    /// applyTool 用到的、所有分頁共用的設定（筆刷、喜歡的顏色、編輯設定）的版本
+    struct ToolInputs: Equatable {
+        var settings: Int
+        var brushes: Int
+        var colors: Int
+    }
+
+    var toolInputs: ToolInputs {
+        ToolInputs(settings: settings.revision, brushes: BrushStore.shared.revision, colors: FavoriteColors.revision)
+    }
+
+    /// 分頁切走時藏起來（留在畫面裡，切回來不用重建）、切回來時顯示。
+    /// 藏起來的分頁不收 Pencil 點兩下、按壓（只有正在看的那一本要反應）
+    func setShownAsTab(_ shown: Bool) {
+        view.isHidden = !shown
+        pencilInteraction?.isEnabled = shown
     }
 
     func jump(toPageID id: UUID) {
@@ -813,15 +863,21 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
                     let v = PageContainerView(pageID: page.id)
                     v.frame = pageFrames[i]
                     // 筆跡先放好、有大小，configure 才會在背景準備筆跡
-                    inkContainer.addSubview(v.inkView)
+                    inkContainer.insertSubview(v.inkView, belowSubview: overlay)
                     v.inkView.frame = v.frame
                     v.configure(page: page, session: session, contentScale: elementContentScale)
-                    pagesContainer.insertSubview(v, belowSubview: overlay)
+                    pagesContainer.addSubview(v)
                     pageViews[page.id] = v
                 }
                 zoomTrace.note("page+ \(i + 1)")
             }
             i += 1
+        }
+        // 放很大時筆跡只把看得到的地方畫清楚（見 PageInkView）
+        for v in pageViews.values {
+            let f = v.inkView.frame
+            let r = visible.intersection(f)
+            v.inkView.setVisibleRect(r.isNull || r.isEmpty ? nil : r.offsetBy(dx: -f.minX, dy: -f.minY))
         }
         guard removeHidden else { return }
         for (id, v) in pageViews where !keep.contains(id) {
@@ -851,14 +907,28 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         uiTestOffset?.accessibilityLabel = "\(Int(scrollView.contentOffset.y))"
+        if var t = scrollTrace, t.count < 400 {
+            t.append("\(Int(scrollView.contentOffset.y))")
+            scrollTrace = t
+            uiTestScrollTrace?.accessibilityLabel = t.joined(separator: ",")
+        }
         zoomTrace.note("didScroll")
         updateVisiblePages(removeHidden: UIView.inheritedAnimationDuration == 0)
         updatePageIndicator()
         updateAddPagePull()
     }
 
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        addPagePullEnded()
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        if uiTestScrollTrace != nil {
+            scrollTrace = ["release \(addPagePull.isHidden ? "hidden" : "\(addPagePull.stage)") v=\(Int(velocity.y * 1000)) target=\(Int(targetContentOffset.pointee.y))", "\(Int(scrollView.contentOffset.y))"]
+        }
+        addPagePullEnded(target: targetContentOffset)
+        if uiTestScrollTrace != nil, var t = scrollTrace {
+            t.append("after \(Int(scrollView.contentOffset.y)) target=\(Int(targetContentOffset.pointee.y)) pages=\(pages.count)")
+            scrollTrace = t
+            uiTestScrollTrace?.accessibilityLabel = t.joined(separator: ",")
+        }
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -924,9 +994,15 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     /// PencilKit 留著它自己最後寫進去的那一版，下一筆收尾時和畫布的筆跡合併；
     /// 換上的是比較舊的一版（上一步、下一步記下的），合併就會把之後才拿掉的筆跡帶回來
     func setDrawing(_ d: PKDrawing, file: StaticString = #fileID, line: UInt = #line) {
-        uiTestTrace("set \(file):\(line)", d)
+        setStrokes(d.strokes, file: file, line: line)
+    }
+
+    /// 畫布換成這些筆跡。整本的 PencilKit 筆跡都在同一張畫布上，組一份 PKDrawing 要時間（2500 筆約 10ms）：
+    /// 手上已經是筆跡的話直接給這裡，不要先組一份 PKDrawing 再交給 setDrawing（會組兩次）
+    func setStrokes(_ strokes: [PKStroke], file: StaticString = #fileID, line: UInt = #line) {
+        uiTestTrace("set \(file):\(line)", strokes)
         var next = canvas.drawing
-        next.strokes = d.strokes
+        next.strokes = strokes
         isApplyingDrawing = true
         canvas.drawing = next
         isApplyingDrawing = false
@@ -935,10 +1011,11 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     }
 
     /// UI 測試：記下筆跡的變化（每一筆用建立時間的尾數當代號）
-    func uiTestTrace(_ what: String, _ d: PKDrawing) {
+    func uiTestTrace(_ what: String, _ strokes: @autoclosure () -> [PKStroke]) {
         guard uiTestStrokes != nil else { return }
-        let ids = d.strokes.map { String(format: "%.2f", $0.path.creationDate.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100)) }
-        DebugLog.add("\(what) n=\(d.strokes.count) [\(ids.joined(separator: ","))]")
+        let all = strokes()
+        let ids = all.map { String(format: "%.2f", $0.path.creationDate.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 100)) }
+        DebugLog.add("\(what) n=\(all.count) [\(ids.joined(separator: ","))]")
     }
 
     func updateUITestDump() {
@@ -1004,10 +1081,14 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         canvas.drawing = assembleDrawing()
         isApplyingDrawing = false
         committedInk = pageBuckets(canvas.drawing).mapValues { PKDrawing(strokes: $0).contentSignature }
+        canvasInkChanged = false
     }
 
     /// 畫布的筆跡拆回各頁。筆跡沒變的頁維持原本的資料，不重算座標
     func commitDrawing() {
+        // 畫布上的筆跡沒變：各頁的資料就是上次拆好的。不然每次存檔（切分頁也會存）都要把整本的筆跡分頁、一筆一筆算指紋
+        guard canvasInkChanged else { return }
+        canvasInkChanged = false
         var next: [UUID: PKDrawing] = [:]
         var ink: [UUID: Data] = [:]
         var indices: [UUID: Int] = [:]
@@ -1123,7 +1204,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             return
         }
         let done = history.undo(capture: currentEditState, apply: restoreEditState)
-        uiTestTrace("undo done=\(done)", canvas.drawing)
+        uiTestTrace("undo done=\(done)", canvas.drawing.strokes)
     }
 
     @objc func redoTapped() {
@@ -1145,7 +1226,9 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     // MARK: - PKCanvasViewDelegate
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        uiTestTrace("pk changed applying=\(isApplyingDrawing)", canvas.drawing)
+        // 寫字、程式換筆跡（復原、擦掉、套索）都會到這裡：下次存檔要重新拆到各頁
+        canvasInkChanged = true
+        uiTestTrace("pk changed applying=\(isApplyingDrawing)", canvas.drawing.strokes)
         updateUITestDump()
         guard !isApplyingDrawing else { return }
         recordStrokeGesture(strokeGesture)

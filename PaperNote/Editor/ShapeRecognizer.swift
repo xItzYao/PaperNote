@@ -97,6 +97,14 @@ enum ShapeRecognizer {
         if merged.count > 2, let f = merged.first, let l = merged.last, f.distance(to: l) < epsilon * 1.5 {
             merged.removeLast()
         }
+        // 起點一定會被當成角：從邊的中間開始畫的話，那一點其實是直的（轉不到 25°），拿掉，
+        // 不然從斜邊中間開始畫的三角形會有四個角、被認成矩形
+        if merged.count > 3, let c = merged.first, let p = merged.last {
+            let n = merged[1]
+            let turn = abs(atan2((c.x - p.x) * (n.y - c.y) - (c.y - p.y) * (n.x - c.x),
+                                 (c.x - p.x) * (n.x - c.x) + (c.y - p.y) * (n.y - c.y)))
+            if turn < 25 * .pi / 180 { merged.removeFirst() }
+        }
         return merged
     }
 
@@ -152,8 +160,8 @@ final class PencilHoldRecognizer: UIGestureRecognizer {
     private func location(_ t: UITouch) -> CGPoint { t.location(in: coordinateView) }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        // 上一筆的結束沒收到（見 UITouch.isOver）：當它取消了。不能用 finish，它會讓這一筆也失敗
-        if let old = tracked, old.isOver(in: event) {
+        // 上一筆的結束沒收到（見 UITouch.endsTracking）：當它取消了。不能用 finish，它會讓這一筆也失敗
+        if let old = tracked, let t = touches.first, t.endsTracking(of: old, in: event) {
             timer?.invalidate()
             if triggered { onEnd?(lastPoint, true) }
             tracked = nil
@@ -249,7 +257,7 @@ final class TouchTracker: UIGestureRecognizer {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        if let old = tracked, old.isOver(in: event) {
+        if let old = tracked, let t = touches.first, t.endsTracking(of: old, in: event) {
             DebugLog.add("touch tracker: previous touch was lost (phase=\(old.phase.rawValue)), starting over")
             tracked = nil
             onEnded?()
@@ -299,14 +307,40 @@ extension UITouch {
         guard let all = event.allTouches else { return false }
         return !all.contains(self)
     }
+
+    /// 這個剛開始的觸碰表示記著的 old 已經結束了（辨識器一次只追一個觸碰，old 的結束沒收到就要換成這個）：
+    /// - old 已經放開，或系統收走了（isOver）
+    /// - 兩個都是 Pencil：只有一支筆，新的一筆開始，上一筆一定已經放開了。選單開著時下筆、選單關到一半，
+    ///   系統會把那一筆收走、放開的消息沒送來，而且它還一直留在之後每個事件的觸碰裡（phase 停在「移動中」），只看 isOver 認不出來。
+    ///   認不出來的話辨識器會一直等那一筆放開，之後的每一筆都被忽略：橡皮擦、自製筆刷都不能用
+    /// - 系統拿同一個觸碰物件當新的一筆（UIKit 會重複使用 UITouch）
+    func endsTracking(of old: UITouch, in event: UIEvent) -> Bool {
+        self === old || old.isOver(in: event) || (type == .pencil && old.type == .pencil)
+    }
 }
 
 /// 手掌防誤觸：判定為手掌的觸碰一出現就「辨識成功」，讓畫布的捲動、縮放無法開始。
 /// 不攔截 Pencil，也不影響 PencilKit 書寫。
 final class PalmBlocker: UIGestureRecognizer {
+    /// 頁面捲到哪裡、放大多少
+    struct CanvasPosition: Equatable {
+        var offset: CGPoint
+        var zoom: CGFloat
+    }
+
     /// 觸碰、連它在內螢幕上同時按著幾個手指觸碰
     var isPalm: ((UITouch, Int) -> Bool)?
+    /// 按下時當成手指、移動中變大才認出是手掌（見 NotebookViewController.isLatePalm）
+    var isLatePalm: ((UITouch) -> Bool)?
+    /// 頁面現在的位置：手指按下時記下來
+    var canvasPosition: (() -> CanvasPosition)?
+    /// 手指捲動、縮放到一半認出是手掌：把頁面放回按下時的位置
+    var onLatePalm: ((CanvasPosition) -> Void)?
     private var palmTouches = Set<UITouch>()
+    /// 按下時當成手指的觸碰（捲動、縮放照常，邊看它會不會變大）
+    private var fingers = Set<UITouch>()
+    /// 這一下第一個手指按下時頁面的位置
+    private var fingersStart: CanvasPosition?
     /// 現在有手掌壓在螢幕上（這時候頁面不能捲動）
     var holdingPalm: Bool { !palmTouches.isEmpty }
 
@@ -323,9 +357,15 @@ final class PalmBlocker: UIGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         Self.lastTouchCount = event.allTouches?.count ?? 0
         let together = event.allTouches?.filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
+        // 放開的消息沒送來的觸碰（見 UITouch.isOver）：已經不在螢幕上
+        fingers = fingers.filter { !$0.isOver(in: event) }
+        if fingers.isEmpty { fingersStart = nil }
         for t in touches {
             if isPalm?(t, max(together, 1)) == true {
                 palmTouches.insert(t)
+            } else if palmTouches.isEmpty, t.type == .direct {
+                if fingers.isEmpty { fingersStart = canvasPosition?() }
+                fingers.insert(t)
             } else if palmTouches.isEmpty {
                 ignore(t, for: event)
             }
@@ -334,23 +374,34 @@ final class PalmBlocker: UIGestureRecognizer {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if palmTouches.isEmpty, let late = touches.first(where: { fingers.contains($0) && isLatePalm?($0) == true }) {
+            fingers.remove(late)
+            palmTouches.insert(late)
+            if let start = fingersStart { onLatePalm?(start) }
+            if state == .possible { state = .began }
+            return
+        }
         if state == .began || state == .changed { state = .changed }
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        palmTouches.subtract(touches)
-        guard palmTouches.isEmpty else { return }
-        state = (state == .began || state == .changed) ? .ended : .failed
-    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, cancelled: false) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, cancelled: true) }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    private func lift(_ touches: Set<UITouch>, cancelled: Bool) {
         palmTouches.subtract(touches)
+        fingers.subtract(touches)
         guard palmTouches.isEmpty else { return }
-        state = (state == .began || state == .changed) ? .cancelled : .failed
+        if state == .began || state == .changed {
+            state = cancelled ? .cancelled : .ended
+        } else if fingers.isEmpty {
+            state = .failed
+        }
     }
 
     override func reset() {
         super.reset()
         palmTouches.removeAll()
+        fingers.removeAll()
+        fingersStart = nil
     }
 }

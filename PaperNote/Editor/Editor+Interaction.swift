@@ -48,12 +48,15 @@ extension NotebookViewController: UIGestureRecognizerDelegate {
         pencilPointTracker.onBegan = { [weak self] _ in
             guard let self else { return }
             self.pencilDown = true
+            // 選單開著時用筆碰頁面：和手指一樣，請選單自己關完（見 finishToolbarMenus）。
+            // 系統沒關完的話，選單留下的容器會把之後的觸碰收走，筆的放開送不到頁面
+            let leftover = self.finishToolbarMenus()
             // 頁面還在慣性捲動時下筆：先停住，筆跡才不會跟著頁面滑走
             self.canvas.stopMomentum()
             self.holdToShape.pencilTouchedDown()
             let g = self.canvas.drawingGestureRecognizer
             let since = self.pkUsingSince.map { String(format: "%.1fs", CACurrentMediaTime() - $0) } ?? "nil"
-            DebugLog.add("pencil down tool=\(self.tool) customInk=\(self.customInkActive) drawGR enabled=\(g.isEnabled) state=\(g.state.rawValue) pkUsing=\(since) presented=\(self.presentedViewController.map { String(describing: type(of: $0)) } ?? "nil")")
+            DebugLog.add("pencil down tool=\(self.tool) customInk=\(self.customInkActive) drawGR enabled=\(g.isEnabled) state=\(g.state.rawValue) pkUsing=\(since) presented=\(self.presentedViewController.map { String(describing: type(of: $0)) } ?? "nil")\(leftover)")
             // 保險：筆、螢光筆用 PencilKit 寫時，PencilKit 的書寫手勢一定要開著（橡皮擦是 App 自己擦）
             if self.tool.isInking, !g.isEnabled { g.isEnabled = true }
             // 上一筆一直沒收到「結束」：PencilKit 卡在書寫中，之後的筆都會被忽略 → 重設書寫手勢
@@ -102,6 +105,12 @@ extension NotebookViewController: UIGestureRecognizerDelegate {
             }
             return palm
         }
+        palmBlocker.isLatePalm = { [weak self] t in self?.isLatePalm(t) ?? false }
+        palmBlocker.canvasPosition = { [weak self] in
+            guard let self else { return .init(offset: .zero, zoom: 1) }
+            return .init(offset: self.canvas.contentOffset, zoom: self.canvas.zoomScale)
+        }
+        palmBlocker.onLatePalm = { [weak self] start in self?.undoPalmScroll(to: start) }
         canvas.addGestureRecognizer(palmBlocker)
 
         setupInkCapture()
@@ -161,25 +170,40 @@ extension NotebookViewController: UIGestureRecognizerDelegate {
 
     /// 這個手指觸碰是不是手掌（寫字時壓在螢幕上的手）。together：連這個在內，螢幕上同時按著幾個手指觸碰。
     /// 觸碰半徑是一格一格的（31.3、41.7、52.1、62.6、73.0…）。實機紀錄：手指（含用指腹滑）最大 52.1；
-    /// 手掌常常只回報 31～62，一個觸碰分不出來，但手掌放下去是好幾個觸碰一起出現
+    /// 手掌常常只回報 31～62，一個觸碰分不出來，但手掌放下去是好幾個觸碰一起出現。
+    /// 不看筆離開多久、也不看在筆的哪一邊：筆離開螢幕之後才放下的一兩根手指，一律可以捲動、縮放
+    /// （常常手一拿開就在剛寫的字右邊滑、縮放）。按下時跟手指一樣大的手掌，大多碰一下就放開、沒有移動，
+    /// 不會捲動頁面；會移動的，壓著壓著會變大，那時再認出來（見 isLatePalm）。
+    /// 寫字時就壓著的手，PalmBlocker 會一直把它當手掌到它離開為止
     func isPalmTouch(_ t: UITouch, together: Int = 1) -> Bool {
         let mode = settings.palmRejection
         guard mode != "off", t.type == .direct else { return false }
         // 比手指大一格以上：手掌（手指壓得再用力也沒超過 52.1）
         if t.majorRadius >= 60 { return true }
-        let now = CACurrentMediaTime()
         // 筆尖正在接觸螢幕（超過 3 秒沒收到筆尖移動就不算「正在寫字」，避免狀態卡住讓頁面一直沒反應）
-        if pencilDown && now - lastPencilTime < 3 { return true }
-        // 單一個手指：剛寫完也要能馬上捲動頁面
-        guard together >= 2 else { return false }
+        if pencilDown && CACurrentMediaTime() - lastPencilTime < 3 { return true }
         // 三個以上一起按下：整個手放上去（畫布沒有三指的手勢）
-        if together >= 3 { return true }
-        // 兩個一起按下：剛寫完 1.5 秒內、在寫字那一側（筆尖旁邊、下方）的是手掌
-        guard now - lastPencilTime < 1.5, let pp = lastPencilPoint else { return false }
-        let p = t.location(in: view)
-        guard p.y > pp.y - 40, p.y < pp.y + 320 else { return false }
-        if mode == "left" { return p.x < pp.x + 40 && p.x > pp.x - 450 }
-        return p.x > pp.x - 40 && p.x < pp.x + 450
+        return together >= 3
+    }
+
+    /// 按下時當成手指、壓著的時候變大的觸碰是不是手掌。實機標記（137 個觸碰）：手指從按下到放開最大 62.6；
+    /// 會讓頁面跑掉的手掌按下時 52.1，移動中變成 73、114.7
+    func isLatePalm(_ t: UITouch) -> Bool {
+        settings.palmRejection != "off" && t.type == .direct && t.majorRadius >= 70
+    }
+
+    /// 手指捲動、縮放到一半才認出是手掌：停下來，頁面放回這個觸碰按下時的位置、大小
+    func undoPalmScroll(to start: PalmBlocker.CanvasPosition) {
+        // 關掉再打開：進行中的捲動、縮放手勢會被取消（之後的觸碰照常）
+        let scrolling: [UIGestureRecognizer?] = [canvas.panGestureRecognizer, canvas.pinchGestureRecognizer]
+        for g in scrolling.compactMap({ $0 }) {
+            g.isEnabled = false
+            g.isEnabled = true
+        }
+        canvas.stopMomentum()
+        if canvas.zoomScale != start.zoom { canvas.setZoomScale(start.zoom, animated: false) }
+        canvas.contentOffset = start.offset
+        DebugLog.add("late palm r grew: undo scroll to \(start.offset) zoom \(start.zoom)")
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
