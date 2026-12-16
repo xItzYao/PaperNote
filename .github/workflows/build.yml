@@ -105,7 +105,7 @@ jobs:
             -destination "id=$UDID" \
             -derivedDataPath build \
             -parallel-testing-enabled NO \
-            -collect-test-diagnostics never \
+            -collect-test-diagnostics never -test-iterations 3 \
             $TEST_ARGS \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee -a test.log | grep -E "$FILTER" || true
