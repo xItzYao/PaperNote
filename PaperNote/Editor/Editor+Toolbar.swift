@@ -101,9 +101,10 @@ extension NotebookViewController {
         left.spacing = 6
         left.alignment = .center
 
-        // 中：工具
-        let center = UIStackView()
+        // 中：工具（視窗太窄放不下時可以左右滑，按鈕不會被擠扁）
+        let center = toolStack
         center.spacing = 4
+        center.alignment = .center
         for (t, symbol, label) in Self.toolbarTools {
             let b = makeButton(symbol: symbol, title: nil, action: nil)
             b.accessibilityLabel = label
@@ -117,6 +118,12 @@ extension NotebookViewController {
         insert.menu = makeInsertMenu()
         insert.showsMenuAsPrimaryAction = true
         center.addArrangedSubview(insert)
+        center.translatesAutoresizingMaskIntoConstraints = false
+        toolStrip.showsHorizontalScrollIndicator = false
+        toolStrip.scrollsToTop = false
+        // 點工具馬上有反應（不用等系統判斷是不是要捲動）
+        toolStrip.delaysContentTouches = false
+        toolStrip.addSubview(center)
 
         // 右：復原、最愛、頁面、設定
         let undo = makeButton(symbol: "arrow.uturn.backward", title: nil, action: #selector(undoTapped))
@@ -125,6 +132,7 @@ extension NotebookViewController {
         redo.accessibilityLabel = L("下一步")
         favoriteButton = makeButton(symbol: "star", title: nil, action: #selector(favoriteTapped))
         let favList = makeButton(symbol: "list.star", title: nil, action: nil)
+        favList.accessibilityLabel = L("我的最愛頁面")
         favList.addAction(UIAction { [weak self, weak favList] _ in
             guard let self, let favList else { return }
             self.presentFavoritesList(from: favList)
@@ -133,6 +141,7 @@ extension NotebookViewController {
         overview.accessibilityLabel = L("全部頁面")
         overview.addAction(UIAction { [weak self] _ in self?.presentPageOverview() }, for: .touchUpInside)
         let pageMenu = makeButton(symbol: "doc.on.doc", title: nil, action: nil)
+        pageMenu.accessibilityLabel = L("頁面")
         pageMenu.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
             done(self?.makePageMenuItems() ?? [])
         }])
@@ -150,28 +159,45 @@ extension NotebookViewController {
         }, for: .touchUpInside)
         let right = UIStackView(arrangedSubviews: [undo, redo, favoriteButton, favList, overview, pageMenu, export, settingsButton])
         right.spacing = 2
+        topRightStack = right
+        secondaryTopButtons = [favList, overview, pageMenu, export]
 
-        for s in [left, center, right] {
+        for s in [left, toolStrip, right] {
             s.translatesAutoresizingMaskIntoConstraints = false
             topBar.addSubview(s)
         }
+        // 工具那排和內容一樣寬（才能置中）；放不下時先截短標題、往旁邊移，再不夠才縮短、可以左右滑
+        let hugTools = toolStrip.frameLayoutGuide.widthAnchor.constraint(equalTo: center.widthAnchor)
+        hugTools.priority = UILayoutPriority(760)
         NSLayoutConstraint.activate([
             left.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 8),
             left.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            left.trailingAnchor.constraint(lessThanOrEqualTo: center.leadingAnchor, constant: -8),
-            center.centerXAnchor.constraint(equalTo: topBar.centerXAnchor).withPriority(.defaultHigh),
-            center.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            right.leadingAnchor.constraint(greaterThanOrEqualTo: center.trailingAnchor, constant: 8),
+            left.trailingAnchor.constraint(lessThanOrEqualTo: toolStrip.leadingAnchor, constant: -8),
+            toolStrip.centerXAnchor.constraint(equalTo: topBar.centerXAnchor).withPriority(.defaultHigh),
+            toolStrip.topAnchor.constraint(equalTo: topBar.topAnchor),
+            toolStrip.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            hugTools,
+            center.leadingAnchor.constraint(equalTo: toolStrip.contentLayoutGuide.leadingAnchor),
+            center.trailingAnchor.constraint(equalTo: toolStrip.contentLayoutGuide.trailingAnchor),
+            center.topAnchor.constraint(equalTo: toolStrip.contentLayoutGuide.topAnchor),
+            center.bottomAnchor.constraint(equalTo: toolStrip.contentLayoutGuide.bottomAnchor),
+            center.heightAnchor.constraint(equalTo: toolStrip.frameLayoutGuide.heightAnchor),
+            right.leadingAnchor.constraint(greaterThanOrEqualTo: toolStrip.trailingAnchor, constant: 8),
             right.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -8),
             right.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
         ])
 
-        // 第二列：依工具變化
+        // 第二列：依工具變化。按鈕都保持原本大小，放不下時整列可以左右滑
         subBarStack.axis = .horizontal
         subBarStack.spacing = 8
         subBarStack.alignment = .center
         subBarStack.translatesAutoresizingMaskIntoConstraints = false
-        subBar.addSubview(subBarStack)
+        subBarScroll.translatesAutoresizingMaskIntoConstraints = false
+        subBarScroll.showsHorizontalScrollIndicator = false
+        subBarScroll.scrollsToTop = false
+        subBarScroll.delaysContentTouches = false
+        subBarScroll.addSubview(subBarStack)
+        subBar.addSubview(subBarScroll)
         pageLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         pageLabel.textColor = .secondaryLabel
         pageLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -182,17 +208,31 @@ extension NotebookViewController {
         subBar.addSubview(pageLabel)
         pageLabel.textAlignment = .right
         // 第二列置中（在最左邊很難按）；放不下時往左延伸，不蓋到右邊的頁碼
-        let centered = subBarStack.centerXAnchor.constraint(equalTo: subBar.centerXAnchor)
+        let centered = subBarScroll.centerXAnchor.constraint(equalTo: subBar.centerXAnchor)
         centered.priority = .defaultHigh
+        // 放不下時的順序：先往旁邊移（低於置中）→ 會自己捲的常用筆刷那排縮短（makePresetStrip 的 fit）
+        // → 縮到最短還放不下，才整列左右滑（fitRow 被打破）。按鈕本身不會被擠扁（lockSubBarWidths）
+        let hugRow = subBarScroll.frameLayoutGuide.widthAnchor.constraint(equalTo: subBarStack.widthAnchor)
+        hugRow.priority = UILayoutPriority(754)
+        let fitRow = subBarStack.widthAnchor.constraint(lessThanOrEqualTo: subBarScroll.frameLayoutGuide.widthAnchor)
+        fitRow.priority = UILayoutPriority(755)
         NSLayoutConstraint.activate([
-            subBarStack.centerYAnchor.constraint(equalTo: subBar.centerYAnchor),
+            subBarScroll.topAnchor.constraint(equalTo: subBar.topAnchor),
+            subBarScroll.bottomAnchor.constraint(equalTo: subBar.bottomAnchor),
+            subBarStack.leadingAnchor.constraint(equalTo: subBarScroll.contentLayoutGuide.leadingAnchor),
+            subBarStack.trailingAnchor.constraint(equalTo: subBarScroll.contentLayoutGuide.trailingAnchor),
+            subBarStack.topAnchor.constraint(equalTo: subBarScroll.contentLayoutGuide.topAnchor),
+            subBarStack.bottomAnchor.constraint(equalTo: subBarScroll.contentLayoutGuide.bottomAnchor),
+            subBarStack.heightAnchor.constraint(equalTo: subBarScroll.frameLayoutGuide.heightAnchor),
             pageLabel.centerYAnchor.constraint(equalTo: subBar.centerYAnchor),
             // 頁碼固定留到 5 位數（99999 / 99999）的寬度：工具列可以一直延伸到這裡，頁數變多也不會跳動
             pageLabel.widthAnchor.constraint(equalToConstant: Self.pageLabelWidth),
             pageLabel.trailingAnchor.constraint(equalTo: subBar.trailingAnchor, constant: -16),
             centered,
-            subBarStack.leadingAnchor.constraint(greaterThanOrEqualTo: subBar.leadingAnchor, constant: 12),
-            subBarStack.trailingAnchor.constraint(lessThanOrEqualTo: pageLabel.leadingAnchor, constant: -12),
+            hugRow,
+            fitRow,
+            subBarScroll.leadingAnchor.constraint(greaterThanOrEqualTo: subBar.leadingAnchor, constant: 12),
+            subBarScroll.trailingAnchor.constraint(lessThanOrEqualTo: pageLabel.leadingAnchor, constant: -12),
         ])
     }
 
@@ -276,6 +316,69 @@ extension NotebookViewController {
         updatePageResizeChrome()
         updateTableDraftChrome()
         updateCircuitChrome()
+        scrollToolIntoView(t)
+    }
+
+    /// 工具那排在捲動時（視窗很窄）：選到的工具捲到看得到的地方
+    func scrollToolIntoView(_ t: EditorTool) {
+        guard let b = toolButtons[t], toolStrip.contentSize.width > toolStrip.bounds.width + 0.5 else { return }
+        toolStrip.scrollRectToVisible(b.convert(b.bounds, to: toolStrip).insetBy(dx: -8, dy: 0), animated: false)
+    }
+
+    /// 視窗寬度變了：第一列放不下時，先把比較少用的按鈕收進「⋯」，還不夠就把星號也收進去
+    /// （標題本來就會先截短；工具那排還是放不下時可以左右滑，見 setupBars）
+    func adaptTopBar() {
+        let width = topBar.bounds.width
+        guard width > 0, let right = topRightStack, let star = favoriteButton else { return }
+        func natural(_ views: [UIView], spacing: CGFloat) -> CGFloat {
+            views.reduce(0) { $0 + $1.intrinsicContentSize.width } + spacing * CGFloat(max(views.count - 1, 0))
+        }
+        let tools = natural(toolStack.arrangedSubviews, spacing: toolStack.spacing)
+        let always = right.arrangedSubviews.filter { v in v !== star && !secondaryTopButtons.contains { $0 === v } }
+        func fits(_ level: Int) -> Bool {
+            var shown = always
+            if level < 2 { shown.append(star) }
+            if level < 1 { shown.append(contentsOf: secondaryTopButtons as [UIView]) }
+            // 左邊界、標題和工具之間、工具和右邊按鈕之間、右邊界
+            return 8 * 4 + tools + natural(shown, spacing: right.spacing) <= width
+        }
+        var level = 0
+        while level < 2, !fits(level) { level += 1 }
+        guard level != topBarCollapse else { return }
+        topBarCollapse = level
+        for b in secondaryTopButtons { b.isHidden = level >= 1 }
+        star.isHidden = level >= 2
+        topBar.setNeedsLayout()
+    }
+
+    /// 第一列收起來的按鈕：放在「⋯」最上面
+    func collapsedTopBarItems() -> [UIMenuElement] {
+        guard topBarCollapse > 0 else { return [] }
+        var items: [UIMenuElement] = []
+        if topBarCollapse >= 2, pages.indices.contains(currentPageIndex) {
+            let fav = pages[currentPageIndex].favorite
+            items.append(UIAction(title: L("我的最愛"), image: UIImage(systemName: fav ? "star.fill" : "star"), state: fav ? .on : .off) { [weak self] _ in
+                guard let self else { return }
+                self.toggleFavorite(self.currentPageIndex, from: self, source: self.settingsButton)
+            })
+        }
+        items += [
+            UIAction(title: L("我的最愛頁面"), image: UIImage(systemName: "list.star")) { [weak self] _ in
+                guard let self else { return }
+                self.presentFavoritesList(from: self.settingsButton)
+            },
+            UIAction(title: L("全部頁面"), image: UIImage(systemName: "square.grid.2x2")) { [weak self] _ in
+                self?.presentPageOverview()
+            },
+            UIMenu(title: L("頁面"), image: UIImage(systemName: "doc.on.doc"), children: [UIDeferredMenuElement.uncached { [weak self] done in
+                done(self?.makePageMenuItems() ?? [])
+            }]),
+            UIAction(title: L("匯出"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                guard let self else { return }
+                self.presentExportChoice(from: self.settingsButton)
+            },
+        ]
+        return [UIMenu(options: .displayInline, children: items)]
     }
 
     // MARK: - 預覽模式
@@ -375,6 +478,13 @@ extension NotebookViewController {
     func rebuildSubBar() {
         // 小視窗依附的按鈕要被拿掉了，先關掉
         dismissToolPopover()
+        let sameTool = subBarTool == tool
+        subBarTool = tool
+        defer {
+            lockSubBarWidths(subBarStack.arrangedSubviews)
+            // 換工具：從頭顯示；同一個工具重排（換筆刷等）：留在原本捲到的地方
+            if !sameTool { subBarScroll.contentOffset.x = 0 }
+        }
         subBarStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         presetButtons = [:]
         penWidthButtons = []
@@ -488,6 +598,10 @@ extension NotebookViewController {
             hint.text = L("點下面的照片，放到目前這一頁；捲到別頁可以接著加；長按可以釘選在畫面上")
             hint.font = .systemFont(ofSize: 13)
             hint.textColor = .secondaryLabel
+            // 視窗窄時折成兩行（不用整列左右滑）；最窄到兩行剛好放得下
+            hint.numberOfLines = 2
+            hint.setContentCompressionResistancePriority(UILayoutPriority(740), for: .horizontal)
+            hint.widthAnchor.constraint(greaterThanOrEqualToConstant: ceil(hint.intrinsicContentSize.width / 2) + 24).isActive = true
             subBarStack.addArrangedSubview(hint)
 
         case .pageResize:
@@ -535,6 +649,20 @@ extension NotebookViewController {
             cancel.addAction(UIAction { [weak self] _ in self?.setTool(.pen) }, for: .touchUpInside)
             subBarStack.addArrangedSubview(done)
             subBarStack.addArrangedSubview(cancel)
+        }
+    }
+
+    /// 第二列的按鈕、單行文字都保持原本的寬度：放不下時整列左右滑，不要擠扁。
+    /// 會自己捲的區域（常用筆刷、貼紙分類、表格工具）本身可以變短，裡面的東西一樣不擠（捲過去看得到）；
+    /// 會折行的提示不在此限
+    func lockSubBarWidths(_ views: [UIView]) {
+        for v in views {
+            if let l = v as? UILabel, l.numberOfLines != 1 { continue }
+            if v is UIControl || v is UILabel {
+                v.setContentCompressionResistancePriority(.required, for: .horizontal)
+            } else {
+                lockSubBarWidths(v.subviews)
+            }
         }
     }
 
@@ -633,7 +761,11 @@ extension NotebookViewController {
         // 放得下就和筆刷一樣寬；比置中還優先（放不下時第二列先往旁邊移，再不夠才捲動）
         let fit = strip.widthAnchor.constraint(equalTo: stack.widthAnchor)
         fit.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue + 1)
+        // 視窗很窄時最少留三支看得到；整列還是放不下就整列左右滑（見 setupBars）
+        let shown = CGFloat(min(BrushStore.shared.presets.count, 3))
         NSLayoutConstraint.activate([
+            strip.widthAnchor.constraint(greaterThanOrEqualToConstant: shown * 36 + max(shown - 1, 0) * stack.spacing),
+            strip.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             stack.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor),
             stack.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
@@ -1088,7 +1220,7 @@ extension NotebookViewController {
                 self?.present(about, animated: true)
             },
         ])
-        return [pencil, writing, circuit, other]
+        return collapsedTopBarItems() + [pencil, writing, circuit, other]
     }
 
     // MARK: - Favorites

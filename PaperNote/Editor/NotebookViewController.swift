@@ -196,6 +196,18 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     let topBar = UIView()
     let subBar = UIView()
     let subBarStack = UIStackView()
+    /// 第二列放在可以左右捲的區域裡：視窗很窄、按鈕都保持原本大小還是放不下時，整列可以左右滑
+    let subBarScroll = UIScrollView()
+    /// 上次排第二列時的工具：換工具時第二列從頭顯示，同一個工具重排時留在原本捲到的地方
+    var subBarTool: EditorTool?
+    /// 第一列中間的工具（視窗很窄時可以左右滑）
+    let toolStrip = UIScrollView()
+    let toolStack = UIStackView()
+    weak var topRightStack: UIStackView?
+    /// 第一列右邊比較少用的按鈕（我的最愛頁面、全部頁面、頁面、匯出）：視窗窄時收進「⋯」
+    var secondaryTopButtons: [UIButton] = []
+    /// 第一列收了幾層：0 全部顯示；1 比較少用的收進「⋯」；2 星號也收進去
+    var topBarCollapse = 0
     let pageLabel = UILabel()
     /// 除錯紀錄：手指放開後的縮放（回彈）
     lazy var zoomTrace = ZoomTrace(editor: self)
@@ -556,6 +568,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        adaptTopBar()
         if canvas.subviews.first !== pagesContainer {
             canvas.sendSubviewToBack(pagesContainer)
         }

@@ -130,6 +130,15 @@ jobs:
           path: ~/ink-study
           if-no-files-found: ignore
 
+      # NarrowWindowToolbarTests：每個視窗寬度的工具列截圖（有問題的地方框紅色）
+      - name: Upload toolbar screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolbar-shots-${{ matrix.name }}
+          path: ~/toolbar-shots
+          if-no-files-found: ignore
+
   build:
     if: ${{ !inputs.only }}
     runs-on: macos-15
