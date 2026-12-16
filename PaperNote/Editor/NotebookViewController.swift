@@ -68,6 +68,11 @@ enum TextHandle {
     case start, end
 }
 
+extension Notification.Name {
+    /// 筆刷、喜歡的顏色、編輯設定改了（NotebookViewController.toolInputs 變了）
+    static let toolInputsChanged = Notification.Name("toolInputsChanged")
+}
+
 final class EditorSettings {
     static let shared = EditorSettings()
     private let d = UserDefaults.standard
@@ -75,7 +80,7 @@ final class EditorSettings {
     private func bool(_ key: String, _ def: Bool) -> Bool { d.object(forKey: key) as? Bool ?? def }
 
     /// 每改一個設定就加一（切回分頁時看設定有沒有在別的分頁改過，見 NotebookViewController.toolInputs）
-    private(set) var revision = 0
+    private(set) var revision = 0 { didSet { NotificationCenter.default.post(name: .toolInputsChanged, object: nil) } }
 
     private func save(_ value: Any?, forKey key: String) {
         d.set(value, forKey: key)
@@ -271,6 +276,11 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var palmBlocker: PalmBlocker!
     /// 上次 applyTool 時的共用設定版本（見 didBecomeActiveTab）
     var appliedToolInputs: ToolInputs?
+    /// 這本現在用筆還是螢光筆（換到筆、螢光筆時記下來）。每本自己記：iPad 開兩個視窗時，
+    /// 一個用筆、一個用螢光筆，寫字時各用各的筆刷
+    var brushCategory: BrushCategory = .pen
+    /// 別的視窗改了筆刷、設定：等改完（例如拖粗細的滑桿）再一次跟上
+    private var toolSyncWork: DispatchWorkItem?
     /// Pencil 點兩下、按壓（見 setShownAsTab）
     var pencilInteraction: UIPencilInteraction?
     // 電路圖
@@ -541,7 +551,11 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         applyTool()
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        // 這個視窗退到背景、被關掉時存檔。iPad 可以開好幾個視窗：別的視窗還在前景時 App 不算退到背景，要看這個視窗自己的
+        nc.addObserver(self, selector: #selector(windowWillDeactivate(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        // 筆刷、設定在別的視窗改了：這裡的工具列、筆跟上
+        nc.addObserver(self, selector: #selector(toolInputsChanged), name: .toolInputsChanged, object: nil)
+        nc.addObserver(self, selector: #selector(notebookRenamed(_:)), name: .notebookRenamed, object: nil)
         nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         nc.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     }
@@ -628,11 +642,23 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         }
     }
 
-    @objc private func appWillResignActive() {
+    @objc private func windowWillDeactivate(_ note: Notification) {
+        guard let scene = note.object as? UIScene, scene === viewIfLoaded?.window?.windowScene else { return }
         endTextEditing()
         saveNow()
-        // App 可能接著被暫停：背景還沒寫完的現在寫完
-        NotebookSession.finishPendingWrites()
+        // 沒有別的視窗在前景：App 可能接著被暫停，背景還沒寫完的現在寫完
+        let othersActive = UIApplication.shared.connectedScenes.contains { $0 !== scene && $0.activationState == .foregroundActive }
+        if !othersActive { NotebookSession.finishPendingWrites() }
+    }
+
+    /// 筆刷、喜歡的顏色、編輯設定改了。在別的視窗改的（iPad 多視窗）：正在看的這本等改完再跟上（followToolInputs）。
+    /// 藏起來的分頁切回來時才跟上（didBecomeActiveTab）
+    @objc private func toolInputsChanged() {
+        guard isViewLoaded, view.window != nil, !view.isHidden else { return }
+        toolSyncWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.followToolInputs() }
+        toolSyncWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     @objc func titleLongPressed(_ g: UILongPressGestureRecognizer) {
@@ -653,9 +679,14 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     func renameNotebook(to name: String) {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title != session.title else { return }
+        // 標題、分頁上的名稱跟著改（notebookRenamed）
         LibraryStore.shared.renameNotebook(session.id, to: title)
-        notebookTitleLabel?.text = title
-        NotificationCenter.default.post(name: .notebookRenamed, object: session.id)
+    }
+
+    /// 筆記本改名了（在這裡改的，或在別的視窗的資料庫改的）
+    @objc private func notebookRenamed(_ note: Notification) {
+        guard note.object as? UUID == session.id else { return }
+        notebookTitleLabel?.text = session.title
     }
 
     @objc func closeTapped() {
@@ -705,6 +736,9 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var toolInputs: ToolInputs {
         ToolInputs(settings: settings.revision, brushes: BrushStore.shared.revision, colors: FavoriteColors.revision)
     }
+
+    /// 這本現在用的筆刷（筆或螢光筆目前選的那支，見 brushCategory）
+    var currentBrush: BrushPreset { BrushStore.shared.current(brushCategory) }
 
     /// 分頁切走時藏起來（留在畫面裡，切回來不用重建）、切回來時顯示。
     /// 藏起來的分頁不收 Pencil 點兩下、按壓（只有正在看的那一本要反應）
@@ -1320,10 +1354,10 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             drawing.strokes[drawing.strokes.count - 1] = masked
             setDrawing(drawing)
         }
-        holdToShape.recordSample(of: stroke, presetID: BrushStore.shared.current.id)
+        holdToShape.recordSample(of: stroke, presetID: currentBrush.id)
         if tool == .pen { DebugLog.add(Self.pencilKitStrokeSummary(stroke)) }
         // 虛線：筆放開後把這一筆切成一段一段
-        let preset = BrushStore.shared.current
+        let preset = currentBrush
         if tool == .pen, preset.isDashed {
             let width = ShapeRecognizer.samplePoint(of: stroke)?.size.width ?? preset.tool.width
             let pieces = DashedStroke.apply(stroke, dashed: true, lineWidth: width, preset: preset)
@@ -1333,7 +1367,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             return
         }
         // 對齊 PDF 文字：筆跡拿掉、改成螢光標示
-        if BrushStore.shared.current.style == .marker && settings.smartHighlight && snapHighlightToText(stroke) {
+        if preset.style == .marker && settings.smartHighlight && snapHighlightToText(stroke) {
             drawing.strokes.removeLast()
             setDrawing(drawing)
             return
@@ -1341,7 +1375,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         // 螢光筆畫得接近直線 → 自動拉直；比較歪就保持原樣。
         // 直線是新做的一筆（沒有上面的遮罩）：一樣把超出頁面的部分遮掉
         if tool == .highlighter,
-           let straight = ShapeRecognizer.straightenIfNearlyStraight(stroke, preset: BrushStore.shared.current) {
+           let straight = ShapeRecognizer.straightenIfNearlyStraight(stroke, preset: preset) {
             drawing.strokes[drawing.strokes.count - 1] = maskedToPage(straight) ?? straight
             setDrawing(drawing)
         }

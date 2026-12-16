@@ -592,8 +592,11 @@ final class LibraryStore: ObservableObject {
         var meta = index.notebooks[i]
         change(&meta)
         guard meta != index.notebooks[i] else { return }
+        let renamed = meta.title != index.notebooks[i].title
         index.notebooks[i] = meta
         save()
+        // 開著這本的分頁、編輯畫面跟著改名稱（可能開在別的視窗）
+        if renamed { NotificationCenter.default.post(name: .notebookRenamed, object: id) }
     }
 
     func allFavorites() -> [(notebook: NotebookMeta, favorite: FavoriteRef)] {

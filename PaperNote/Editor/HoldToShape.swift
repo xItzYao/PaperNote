@@ -125,7 +125,7 @@ final class HoldToShapeController {
 
     func hold(_ pts: [CGPoint]) {
         guard let editor, editor.tool.isInking, let start = pts.first, let last = pts.last else { return }
-        let preset = BrushStore.shared.current
+        let preset = editor.currentBrush
         // 和自製筆刷一樣認（InkShapes）；直線照舊用起點、終點畫
         let recognized = InkShapes.recognize(pts)
         let shape = recognized?.kind == .line ? nil : recognized

@@ -433,10 +433,13 @@ extension NotebookViewController {
         if tool == .image { photoStrip.reload() }
         stickerStrip.isHidden = tool != .sticker
         if tool == .sticker { stickerStrip.reload() }
-        if tool.isInking { BrushStore.shared.activeCategory = tool == .highlighter ? .highlighter : .pen }
+        if tool.isInking {
+            brushCategory = tool == .highlighter ? .highlighter : .pen
+            BrushStore.shared.activeCategory = brushCategory
+        }
         switch tool {
         case .pen, .highlighter:
-            setCanvasTool(BrushStore.shared.current.tool)
+            setCanvasTool(currentBrush.tool)
         case .eraser:
             canvas.tool = settings.pixelEraser ? PKEraserTool(.bitmap, width: settings.eraserWidth) : PKEraserTool(.vector)
         case .lasso:
@@ -496,7 +499,7 @@ extension NotebookViewController {
             add.accessibilityLabel = L("新增常用筆刷")
             add.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
-                let p = BrushStore.shared.add(basedOn: BrushStore.shared.current)
+                let p = BrushStore.shared.add(basedOn: self.currentBrush)
                 self.applyTool()
                 if let b = self.presetButtons[p.id] { self.presentBrushSettings(p, from: b) }
             }, for: .touchUpInside)
@@ -520,7 +523,7 @@ extension NotebookViewController {
             edit.accessibilityLabel = L("調整筆刷")
             edit.addAction(UIAction { [weak self, weak edit] _ in
                 guard let self, let edit else { return }
-                self.presentBrushSettings(BrushStore.shared.current, from: edit)
+                self.presentBrushSettings(self.currentBrush, from: edit)
             }, for: .touchUpInside)
             let ruler = makeButton(symbol: "ruler", title: nil, action: nil)
             ruler.accessibilityLabel = L("尺規")
@@ -728,12 +731,12 @@ extension NotebookViewController {
     }
 
     func selectPreset(_ id: UUID) {
-        if id == BrushStore.shared.currentID, let b = presetButtons[id] {
-            presentBrushSettings(BrushStore.shared.current, from: b)
+        if id == currentBrush.id, let b = presetButtons[id] {
+            presentBrushSettings(currentBrush, from: b)
             return
         }
         BrushStore.shared.select(id)
-        setCanvasTool(BrushStore.shared.current.tool)
+        setCanvasTool(currentBrush.tool)
         applyInkEngine()
         refreshPresetButtons()
     }
@@ -744,9 +747,10 @@ extension NotebookViewController {
         stack.spacing = 8
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for p in BrushStore.shared.presets {
+        let currentID = currentBrush.id
+        for p in BrushStore.shared.presets(brushCategory) {
             let b = UIButton(type: .custom)
-            b.setImage(presetImage(p, selected: p.id == BrushStore.shared.currentID), for: .normal)
+            b.setImage(presetImage(p, selected: p.id == currentID), for: .normal)
             b.widthAnchor.constraint(equalToConstant: 36).isActive = true
             b.heightAnchor.constraint(equalToConstant: 36).isActive = true
             b.accessibilityLabel = p.style.title
@@ -762,7 +766,7 @@ extension NotebookViewController {
         let fit = strip.widthAnchor.constraint(equalTo: stack.widthAnchor)
         fit.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue + 1)
         // 視窗很窄時最少留三支看得到；整列還是放不下就整列左右滑（見 setupBars）
-        let shown = CGFloat(min(BrushStore.shared.presets.count, 3))
+        let shown = CGFloat(min(BrushStore.shared.presets(brushCategory).count, 3))
         NSLayoutConstraint.activate([
             strip.widthAnchor.constraint(greaterThanOrEqualToConstant: shown * 36 + max(shown - 1, 0) * stack.spacing),
             strip.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
@@ -780,14 +784,42 @@ extension NotebookViewController {
 
     /// 目前的筆刷捲到看得到的地方（剛新增的在最後面）
     func scrollCurrentPresetIntoView() {
-        guard let strip = presetStrip, let b = presetButtons[BrushStore.shared.currentID] else { return }
+        guard let strip = presetStrip, let b = presetButtons[currentBrush.id] else { return }
         subBar.layoutIfNeeded()
         strip.scrollRectToVisible(b.convert(b.bounds, to: strip).insetBy(dx: -8, dy: 0), animated: false)
     }
 
+    /// 常用筆刷那排現在照順序排的是哪幾支
+    var shownPresetIDs: [UUID] {
+        let ids = Dictionary(uniqueKeysWithValues: presetButtons.map { (ObjectIdentifier($0.value), $0.key) })
+        let stack = presetStrip?.subviews.first { $0 is UIStackView } as? UIStackView
+        return stack?.arrangedSubviews.compactMap { ids[ObjectIdentifier($0)] } ?? []
+    }
+
+    /// 筆刷、設定改了之後讓工具列和筆跟上（別的視窗改的，見 toolInputsChanged）。
+    /// 只改了筆刷的內容（顏色、粗細、選哪一支）：原地更新按鈕和筆。整列重排會關掉跳出來的小視窗、
+    /// 常用筆刷捲回去：在這個視窗改的時候（例如正在調整筆刷）不能這樣。
+    /// 新增、刪除、排序常用筆刷或改了設定才重排；有小視窗開著就先不排（關掉後再改一次、或切回這個分頁時跟上）
+    func followToolInputs() {
+        guard view.window != nil, !view.isHidden, let applied = appliedToolInputs, applied != toolInputs else { return }
+        let sameLayout = applied.settings == settings.revision
+            && (!tool.isInking || shownPresetIDs == BrushStore.shared.presets(brushCategory).map(\.id))
+        if sameLayout {
+            if tool.isInking {
+                setCanvasTool(currentBrush.tool)
+                applyInkEngine()
+                refreshPresetButtons()
+            }
+            appliedToolInputs = toolInputs
+        } else if presentedViewController == nil {
+            applyTool()
+        }
+    }
+
     func refreshPresetButtons() {
-        for p in BrushStore.shared.presets {
-            presetButtons[p.id]?.setImage(presetImage(p, selected: p.id == BrushStore.shared.currentID), for: .normal)
+        let currentID = currentBrush.id
+        for p in BrushStore.shared.presets(brushCategory) {
+            presetButtons[p.id]?.setImage(presetImage(p, selected: p.id == currentID), for: .normal)
             // 換了筆型，名稱也跟著換
             presetButtons[p.id]?.accessibilityLabel = p.style.title
         }
@@ -805,7 +837,7 @@ extension NotebookViewController {
             b.accessibilityLabel = names[slot]
             b.addAction(UIAction { [weak self, weak b] _ in
                 guard let self, let b else { return }
-                var p = BrushStore.shared.current
+                var p = self.currentBrush
                 let w = BrushStore.shared.styleWidths(p.style)[slot]
                 // 已經是這個粗細：再點一次打開 pt 調整（和筆刷「再點一下調整」一樣）
                 if abs(p.width - w) < 0.01 {
@@ -829,7 +861,7 @@ extension NotebookViewController {
         dash.accessibilityLabel = L("虛線")
         dash.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            var p = BrushStore.shared.current
+            var p = self.currentBrush
             p.dashed = !p.isDashed
             self.updateCurrentPreset(p)
         }, for: .touchUpInside)
@@ -847,14 +879,14 @@ extension NotebookViewController {
 
     /// 自訂某一格（細／中／粗）的 pt；目前的筆用的是這一格就一起改
     func presentWidthEditor(slot: Int, from button: UIView) {
-        let style = BrushStore.shared.current.style
+        let style = currentBrush.style
         let wasUsing = currentWidthSlot() == slot
         let editor = WidthSlotEditor(title: [L("細"), L("中"), L("粗")][slot], range: style.usableWidthRange,
                                      width: BrushStore.shared.styleWidths(style)[slot]) { [weak self] w in
             guard let self else { return }
             BrushStore.shared.setStyleWidth(w, slot: slot, style: style)
-            if wasUsing, BrushStore.shared.current.style == style {
-                var p = BrushStore.shared.current
+            if wasUsing, self.currentBrush.style == style {
+                var p = self.currentBrush
                 p.width = BrushStore.shared.styleWidths(style)[slot]
                 self.updateCurrentPreset(p)
             } else {
@@ -867,15 +899,14 @@ extension NotebookViewController {
     /// 長按虛線按鈕：調整這支筆的虛線長度與間距（打開就順便切成虛線）
     @objc func penDashLongPressed(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began, let button = g.view else { return }
-        var p = BrushStore.shared.current
+        var p = currentBrush
         if !p.isDashed {
             p.dashed = true
             updateCurrentPreset(p)
         }
         let view = DashSettingsView(preset: p) { [weak self] changed in
             // 只改虛線設定，其他欄位以最新的為準
-            var cur = BrushStore.shared.current
-            guard cur.id == changed.id else { return }
+            guard var cur = self?.currentBrush, cur.id == changed.id else { return }
             cur.dashLength = changed.dashLength
             cur.gapLength = changed.gapLength
             self?.updateCurrentPreset(cur)
@@ -885,7 +916,7 @@ extension NotebookViewController {
 
     /// 目前的筆最接近哪一格粗細
     private func currentWidthSlot() -> Int {
-        let p = BrushStore.shared.current
+        let p = currentBrush
         let widths = BrushStore.shared.styleWidths(p.style)
         return widths.indices.min { abs(widths[$0] - p.width) < abs(widths[$1] - p.width) } ?? 1
     }
@@ -933,7 +964,7 @@ extension NotebookViewController {
 
     /// 依目前的筆更新「細、中、粗」與虛線按鈕
     func refreshPenStyleControls() {
-        let p = BrushStore.shared.current
+        let p = currentBrush
         if !penWidthButtons.isEmpty {
             let widths = BrushStore.shared.styleWidths(p.style)
             let selected = currentWidthSlot()
@@ -996,7 +1027,7 @@ extension NotebookViewController {
     func presetMenu(_ id: UUID, source: UIButton) -> UIMenu {
         UIMenu(children: [
             UIAction(title: L("調整"), image: UIImage(systemName: "slider.horizontal.3")) { [weak self, weak source] _ in
-                guard let self, let source, let p = BrushStore.shared.presets.first(where: { $0.id == id }) else { return }
+                guard let self, let source, let p = BrushStore.shared.presets(self.brushCategory).first(where: { $0.id == id }) else { return }
                 BrushStore.shared.select(id)
                 self.setCanvasTool(p.tool)
                 self.applyInkEngine()
@@ -1017,10 +1048,10 @@ extension NotebookViewController {
     func presentBrushSettings(_ preset: BrushPreset, from source: UIView) {
         var view = BrushSettingsView(preset: preset) { [weak self] p in
             BrushStore.shared.update(p)
-            if BrushStore.shared.currentID == p.id {
-                self?.setCanvasTool(BrushStore.shared.current.tool)
+            if let self, self.currentBrush.id == p.id {
+                self.setCanvasTool(self.currentBrush.tool)
                 // 改了筆型：可能從自製筆刷換成 PencilKit（或相反）
-                self?.applyInkEngine()
+                self.applyInkEngine()
             }
             self?.refreshPresetButtons()
         }
