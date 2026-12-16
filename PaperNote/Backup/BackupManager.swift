@@ -180,6 +180,8 @@ final class BackupManager: ObservableObject {
         let root = try await rootFolder()
         let snapshot = await MainActor.run { library.index }
         dropLegacyRecords()
+        // 背景還在寫的 document.json 先寫完，打包到的才是最新的
+        await NotebookSession.pendingWritesFinished()
         let notebooks = collectNotebooks(snapshot)
 
         // 清單最先傳：之後就算中斷，雲端也已經記下誰被刪了，還原不會把它們帶回來

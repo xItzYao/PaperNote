@@ -591,6 +591,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     @objc private func appWillResignActive() {
         endTextEditing()
         saveNow()
+        // App 可能接著被暫停：背景還沒寫完的現在寫完
+        NotebookSession.finishPendingWrites()
     }
 
     @objc func titleLongPressed(_ g: UILongPressGestureRecognizer) {

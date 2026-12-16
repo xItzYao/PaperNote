@@ -348,6 +348,8 @@ enum NotebookExporter {
     /// pages：只匯出這幾頁（索引從 0 開始，nil＝全部）
     static func exportPaperNote(session: NotebookSession, pages: [Int]? = nil) throws -> URL {
         session.save()
+        // 下面直接打包資料夾裡的檔案：等背景把 document.json 寫完
+        NotebookSession.finishPendingWrites(in: session.directory)
         let meta = LibraryStore.shared.notebook(session.id)
         let safe = session.title.replacingOccurrences(of: "/", with: "-")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safe).papernote")
