@@ -265,7 +265,9 @@ final class HoldToShapeController {
             if let id = pendingPresetID { samples[id] = s }
         }
         if !hasLine || handIndex != nil {
-            let lines = DashedStroke.apply(line, dashed: p.dashed, lineWidth: line.path.first?.size.width ?? 3, preset: p.preset)
+            // 和手寫的一筆一樣不畫到頁面外：超出所在那一頁的部分遮掉（切成虛線的每一段都帶著同一個遮罩）
+            let onPage = editor.maskedToPage(line) ?? line
+            let lines = DashedStroke.apply(onPage, dashed: p.dashed, lineWidth: line.path.first?.size.width ?? 3, preset: p.preset)
             d.strokes = HoldToShape.replacingHandStroke(in: d.strokes, existing: p.existing, with: lines)
             let w = line.path.first?.size.width ?? -1
             DebugLog.add("replace lines=\(lines.count) newStrokes=\(d.strokes.count) width=\(String(format: "%.2f", w)) ink=\(line.ink.inkType.rawValue)")

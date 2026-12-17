@@ -300,6 +300,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var uiTestInk: UILabel?
     /// UI 測試：第一頁表格在視窗裡的位置
     var uiTestTablePoint: UILabel?
+    /// UI 測試：縮放途中頁面跳開手指幾次、最後一次的紀錄（見 ZoomTrace.pinchMoved）
+    var uiTestZoomJumps: UILabel?
     /// PencilKit 開始書寫的時間（收尾後清掉）；下筆時還沒清掉就代表上一筆卡住了
     var pkUsingSince: CFTimeInterval?
     /// 切到橡皮擦前的模式（筆身再點兩下、或擦完自動切回時回到這裡）
@@ -512,6 +514,25 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
                 default: uiTestTablePoint = l
                 }
             }
+            let jumps = UILabel(frame: CGRect(x: 2, y: 4, width: 2, height: 2))
+            jumps.accessibilityIdentifier = "zoomJumps"
+            jumps.accessibilityLabel = "0"
+            jumps.isAccessibilityElement = true
+            view.addSubview(jumps)
+            uiTestZoomJumps = jumps
+            // 縮放測試的兩指放在畫面左邊：這一塊不收觸碰，手指碰到的是底下的畫布
+            let spot = UIView()
+            spot.translatesAutoresizingMaskIntoConstraints = false
+            spot.isUserInteractionEnabled = false
+            spot.isAccessibilityElement = true
+            spot.accessibilityIdentifier = "pinchSpot"
+            view.addSubview(spot)
+            NSLayoutConstraint.activate([
+                spot.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 40),
+                spot.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.42),
+                spot.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                spot.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.7),
+            ])
         }
         DebugLog.watchMainThread()
 
@@ -580,6 +601,12 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             updateZoomLimits(resetZoom: true)
             // 設定縮放時系統保持的是畫面中心（這時還沒有在看哪裡）：一開始看的地方要自己指定，從最上面開始
             setVisibleDocOrigin(.zero)
+            // UI 測試（PinchJumpUITests）：一打開就縮到比螢幕窄（-uiTestZoomedOut 0.55＝頁面寬度的 0.55 倍），頁面置中
+            let zoomedOut = UserDefaults.standard.double(forKey: "uiTestZoomedOut")
+            if ProcessInfo.processInfo.arguments.contains("-uiTestNotebook"), zoomedOut > 0 {
+                canvas.zoomScale = fitZoom * zoomedOut
+                setVisibleDocOrigin(.zero)
+            }
             configurePencilKitGestures()
             pinOverlay.reload()
             if let pid = initialPageID, let i = pageIndex(of: pid) {
@@ -831,8 +858,10 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         let old = canvas.contentInset
         guard new != old else { return }
         canvas.contentInset = new
-        // 離開擴展頁面：四周的留白收回去，畫面不能停在留白裡
-        if old.top > new.top || old.left > new.left {
+        // 離開擴展頁面：四周的留白收回去，畫面不能停在留白裡。只有擴展頁面的留白會改上面（左右的還會因為縮放置中而變），
+        // 看上面就知道是不是離開了。縮放途中左右置中的留白每一格都在變，捲動位置歸系統管（放開手指才彈回範圍內）：
+        // 這裡拉的話，頁面比螢幕窄時往回放大，頁面每一格被拉到正中間、離開手指，填滿螢幕寬度那一刻又跳回手指底下
+        if old.top > new.top {
             let minX = -new.left, minY = -new.top
             let maxX = max(minX, canvas.contentSize.width - canvas.bounds.width + new.right)
             let maxY = max(minY, canvas.contentSize.height - canvas.bounds.height + new.bottom)
@@ -1309,10 +1338,11 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             setDrawing(drawing)
             return
         }
-        // 螢光筆畫得接近直線 → 自動拉直；比較歪就保持原樣
+        // 螢光筆畫得接近直線 → 自動拉直；比較歪就保持原樣。
+        // 直線是新做的一筆（沒有上面的遮罩）：一樣把超出頁面的部分遮掉
         if tool == .highlighter,
            let straight = ShapeRecognizer.straightenIfNearlyStraight(stroke, preset: BrushStore.shared.current) {
-            drawing.strokes[drawing.strokes.count - 1] = straight
+            drawing.strokes[drawing.strokes.count - 1] = maskedToPage(straight) ?? straight
             setDrawing(drawing)
         }
         if tool == .highlighter { keepHighlightsBelowInk() }
