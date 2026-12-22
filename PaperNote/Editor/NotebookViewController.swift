@@ -506,7 +506,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             view.addSubview(touch)
             let trace = UITestTouchTrace()
             trace.onSummary = { [weak touch] in touch?.accessibilityLabel = $0 }
-            canvas.addGestureRecognizer(trace)
+            // 裝在最外層：畫布上的手勢換工具時會被關掉（見 configurePencilKitGestures）
+            view.addGestureRecognizer(trace)
             let o = UILabel(frame: CGRect(x: 0, y: 2, width: 2, height: 2))
             o.accessibilityIdentifier = "scrollOffset"
             o.accessibilityLabel = "0"

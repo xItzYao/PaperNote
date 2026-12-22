@@ -28,9 +28,7 @@ final class PullToAddPageUITests: XCTestCase {
         }
         XCTAssertEqual(label("pageIndicator"), "10 / 10", "要在最後一頁的底，還沒加頁")
         // 輕輕往上拉（慢慢拉、停一下再放開）：拉過＋出現、還沒到選紙張的距離
-        let a = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-        let b = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-        a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.3)
+        app.dragOnCanvas(from: CGVector(dx: 0.5, dy: 0.75), to: CGVector(dx: 0.5, dy: 0.55), hold: 0.3)
         sleep(2)
         let trace = label("scrollTrace")
         print("PULLTRACE \(trace)")

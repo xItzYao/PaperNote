@@ -29,7 +29,7 @@ final class PencilKitPensUITests: XCTestCase {
             w.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.8)).tap()
             XCTAssertTrue(app.buttons["把這個顏色加進色票"].waitForNonExistence(timeout: 5), "點旁邊關掉筆刷設定")
         }
-        app.drawOnCanvas(from: CGVector(dx: 0.2, dy: y), to: CGVector(dx: 0.45, dy: y + 0.06))
+        app.dragOnCanvas(from: CGVector(dx: 0.2, dy: y), to: CGVector(dx: 0.45, dy: y + 0.06))
     }
 
     func testPencilAndBrushPenAreDrawnByPencilKit() {

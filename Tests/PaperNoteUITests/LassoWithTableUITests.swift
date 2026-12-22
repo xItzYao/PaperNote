@@ -16,10 +16,7 @@ final class LassoWithTableUITests: XCTestCase {
 
     /// 斜斜拖過頁面上半部（表格在那裡）
     private func dragLasso(_ y: CGFloat) {
-        let w = app.windows.firstMatch
-        w.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: y))
-            .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: y + 0.25)),
-                   withVelocity: .slow, thenHoldForDuration: 0)
+        app.dragOnCanvas(from: CGVector(dx: 0.08, dy: y), to: CGVector(dx: 0.85, dy: y + 0.25))
     }
 
     private func waitForLog(_ text: String, after count: Int, timeout: TimeInterval = 5) -> Bool {

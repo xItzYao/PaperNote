@@ -16,10 +16,7 @@ final class ZoomThenScrollUITests: XCTestCase {
 
     /// 手指在畫布中間往上拖一段（慢慢拖，沒有慣性）
     private func dragUp() {
-        let w = app.windows.firstMatch
-        let a = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-        let b = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.1)
+        app.dragOnCanvas(from: CGVector(dx: 0.5, dy: 0.7), to: CGVector(dx: 0.5, dy: 0.45), hold: 0.1)
     }
 
     private func assertScrollsRightAfter(_ what: String, zoom: () -> Void) {
