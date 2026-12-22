@@ -68,6 +68,11 @@ enum TextHandle {
     case start, end
 }
 
+extension Notification.Name {
+    /// 筆刷、喜歡的顏色、編輯設定改了（NotebookViewController.toolInputs 變了）
+    static let toolInputsChanged = Notification.Name("toolInputsChanged")
+}
+
 final class EditorSettings {
     static let shared = EditorSettings()
     private let d = UserDefaults.standard
@@ -75,7 +80,7 @@ final class EditorSettings {
     private func bool(_ key: String, _ def: Bool) -> Bool { d.object(forKey: key) as? Bool ?? def }
 
     /// 每改一個設定就加一（切回分頁時看設定有沒有在別的分頁改過，見 NotebookViewController.toolInputs）
-    private(set) var revision = 0
+    private(set) var revision = 0 { didSet { NotificationCenter.default.post(name: .toolInputsChanged, object: nil) } }
 
     private func save(_ value: Any?, forKey key: String) {
         d.set(value, forKey: key)
@@ -196,6 +201,18 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     let topBar = UIView()
     let subBar = UIView()
     let subBarStack = UIStackView()
+    /// 第二列放在可以左右捲的區域裡：視窗很窄、按鈕都保持原本大小還是放不下時，整列可以左右滑
+    let subBarScroll = UIScrollView()
+    /// 上次排第二列時的工具：換工具時第二列從頭顯示，同一個工具重排時留在原本捲到的地方
+    var subBarTool: EditorTool?
+    /// 第一列中間的工具（視窗很窄時可以左右滑）
+    let toolStrip = UIScrollView()
+    let toolStack = UIStackView()
+    weak var topRightStack: UIStackView?
+    /// 第一列右邊比較少用的按鈕（我的最愛頁面、全部頁面、頁面、匯出）：視窗窄時收進「⋯」
+    var secondaryTopButtons: [UIButton] = []
+    /// 第一列收了幾層：0 全部顯示；1 比較少用的收進「⋯」；2 星號也收進去
+    var topBarCollapse = 0
     let pageLabel = UILabel()
     /// 除錯紀錄：手指放開後的縮放（回彈）
     lazy var zoomTrace = ZoomTrace(editor: self)
@@ -259,6 +276,11 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var palmBlocker: PalmBlocker!
     /// 上次 applyTool 時的共用設定版本（見 didBecomeActiveTab）
     var appliedToolInputs: ToolInputs?
+    /// 這本現在用筆還是螢光筆（換到筆、螢光筆時記下來）。每本自己記：iPad 開兩個視窗時，
+    /// 一個用筆、一個用螢光筆，寫字時各用各的筆刷
+    var brushCategory: BrushCategory = .pen
+    /// 別的視窗改了筆刷、設定：等改完（例如拖粗細的滑桿）再一次跟上
+    private var toolSyncWork: DispatchWorkItem?
     /// Pencil 點兩下、按壓（見 setShownAsTab）
     var pencilInteraction: UIPencilInteraction?
     // 電路圖
@@ -288,6 +310,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var uiTestInk: UILabel?
     /// UI 測試：第一頁表格在視窗裡的位置
     var uiTestTablePoint: UILabel?
+    /// UI 測試：縮放途中頁面跳開手指幾次、最後一次的紀錄（見 ZoomTrace.pinchMoved）
+    var uiTestZoomJumps: UILabel?
     /// PencilKit 開始書寫的時間（收尾後清掉）；下筆時還沒清掉就代表上一筆卡住了
     var pkUsingSince: CFTimeInterval?
     /// 切到橡皮擦前的模式（筆身再點兩下、或擦完自動切回時回到這裡）
@@ -475,6 +499,15 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             l.isAccessibilityElement = true
             view.addSubview(l)
             uiTestDump = l
+            let touch = UILabel(frame: CGRect(x: 2, y: 0, width: 2, height: 2))
+            touch.accessibilityIdentifier = "lastTouch"
+            touch.accessibilityLabel = "-"
+            touch.isAccessibilityElement = true
+            view.addSubview(touch)
+            let trace = UITestTouchTrace()
+            trace.onSummary = { [weak touch] in touch?.accessibilityLabel = $0 }
+            // 裝在最外層：畫布上的手勢換工具時會被關掉（見 configurePencilKitGestures）
+            view.addGestureRecognizer(trace)
             let o = UILabel(frame: CGRect(x: 0, y: 2, width: 2, height: 2))
             o.accessibilityIdentifier = "scrollOffset"
             o.accessibilityLabel = "0"
@@ -500,6 +533,25 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
                 default: uiTestTablePoint = l
                 }
             }
+            let jumps = UILabel(frame: CGRect(x: 2, y: 4, width: 2, height: 2))
+            jumps.accessibilityIdentifier = "zoomJumps"
+            jumps.accessibilityLabel = "0"
+            jumps.isAccessibilityElement = true
+            view.addSubview(jumps)
+            uiTestZoomJumps = jumps
+            // 縮放測試的兩指放在畫面左邊：這一塊不收觸碰，手指碰到的是底下的畫布
+            let spot = UIView()
+            spot.translatesAutoresizingMaskIntoConstraints = false
+            spot.isUserInteractionEnabled = false
+            spot.isAccessibilityElement = true
+            spot.accessibilityIdentifier = "pinchSpot"
+            view.addSubview(spot)
+            NSLayoutConstraint.activate([
+                spot.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 40),
+                spot.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.42),
+                spot.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+                spot.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.7),
+            ])
         }
         DebugLog.watchMainThread()
 
@@ -508,7 +560,11 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         applyTool()
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        // 這個視窗退到背景、被關掉時存檔。iPad 可以開好幾個視窗：別的視窗還在前景時 App 不算退到背景，要看這個視窗自己的
+        nc.addObserver(self, selector: #selector(windowWillDeactivate(_:)), name: UIScene.willDeactivateNotification, object: nil)
+        // 筆刷、設定在別的視窗改了：這裡的工具列、筆跟上
+        nc.addObserver(self, selector: #selector(toolInputsChanged), name: .toolInputsChanged, object: nil)
+        nc.addObserver(self, selector: #selector(notebookRenamed(_:)), name: .notebookRenamed, object: nil)
         nc.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         nc.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     }
@@ -556,6 +612,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        adaptTopBar()
         if canvas.subviews.first !== pagesContainer {
             canvas.sendSubviewToBack(pagesContainer)
         }
@@ -567,6 +624,12 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             updateZoomLimits(resetZoom: true)
             // 設定縮放時系統保持的是畫面中心（這時還沒有在看哪裡）：一開始看的地方要自己指定，從最上面開始
             setVisibleDocOrigin(.zero)
+            // UI 測試（PinchJumpUITests）：一打開就縮到比螢幕窄（-uiTestZoomedOut 0.55＝頁面寬度的 0.55 倍），頁面置中
+            let zoomedOut = UserDefaults.standard.double(forKey: "uiTestZoomedOut")
+            if ProcessInfo.processInfo.arguments.contains("-uiTestNotebook"), zoomedOut > 0 {
+                canvas.zoomScale = fitZoom * zoomedOut
+                setVisibleDocOrigin(.zero)
+            }
             configurePencilKitGestures()
             pinOverlay.reload()
             if let pid = initialPageID, let i = pageIndex(of: pid) {
@@ -588,9 +651,23 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         }
     }
 
-    @objc private func appWillResignActive() {
+    @objc private func windowWillDeactivate(_ note: Notification) {
+        guard let scene = note.object as? UIScene, scene === viewIfLoaded?.window?.windowScene else { return }
         endTextEditing()
         saveNow()
+        // 沒有別的視窗在前景：App 可能接著被暫停，背景還沒寫完的現在寫完
+        let othersActive = UIApplication.shared.connectedScenes.contains { $0 !== scene && $0.activationState == .foregroundActive }
+        if !othersActive { NotebookSession.finishPendingWrites() }
+    }
+
+    /// 筆刷、喜歡的顏色、編輯設定改了。在別的視窗改的（iPad 多視窗）：正在看的這本等改完再跟上（followToolInputs）。
+    /// 藏起來的分頁切回來時才跟上（didBecomeActiveTab）
+    @objc private func toolInputsChanged() {
+        guard isViewLoaded, view.window != nil, !view.isHidden else { return }
+        toolSyncWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.followToolInputs() }
+        toolSyncWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     @objc func titleLongPressed(_ g: UILongPressGestureRecognizer) {
@@ -611,9 +688,14 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     func renameNotebook(to name: String) {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title != session.title else { return }
+        // 標題、分頁上的名稱跟著改（notebookRenamed）
         LibraryStore.shared.renameNotebook(session.id, to: title)
-        notebookTitleLabel?.text = title
-        NotificationCenter.default.post(name: .notebookRenamed, object: session.id)
+    }
+
+    /// 筆記本改名了（在這裡改的，或在別的視窗的資料庫改的）
+    @objc private func notebookRenamed(_ note: Notification) {
+        guard note.object as? UUID == session.id else { return }
+        notebookTitleLabel?.text = session.title
     }
 
     @objc func closeTapped() {
@@ -663,6 +745,9 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     var toolInputs: ToolInputs {
         ToolInputs(settings: settings.revision, brushes: BrushStore.shared.revision, colors: FavoriteColors.revision)
     }
+
+    /// 這本現在用的筆刷（筆或螢光筆目前選的那支，見 brushCategory）
+    var currentBrush: BrushPreset { BrushStore.shared.current(brushCategory) }
 
     /// 分頁切走時藏起來（留在畫面裡，切回來不用重建）、切回來時顯示。
     /// 藏起來的分頁不收 Pencil 點兩下、按壓（只有正在看的那一本要反應）
@@ -816,8 +901,10 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         let old = canvas.contentInset
         guard new != old else { return }
         canvas.contentInset = new
-        // 離開擴展頁面：四周的留白收回去，畫面不能停在留白裡
-        if old.top > new.top || old.left > new.left {
+        // 離開擴展頁面：四周的留白收回去，畫面不能停在留白裡。只有擴展頁面的留白會改上面（左右的還會因為縮放置中而變），
+        // 看上面就知道是不是離開了。縮放途中左右置中的留白每一格都在變，捲動位置歸系統管（放開手指才彈回範圍內）：
+        // 這裡拉的話，頁面比螢幕窄時往回放大，頁面每一格被拉到正中間、離開手指，填滿螢幕寬度那一刻又跳回手指底下
+        if old.top > new.top {
             let minX = -new.left, minY = -new.top
             let maxX = max(minX, canvas.contentSize.width - canvas.bounds.width + new.right)
             let maxY = max(minY, canvas.contentSize.height - canvas.bounds.height + new.bottom)
@@ -1276,10 +1363,10 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             drawing.strokes[drawing.strokes.count - 1] = masked
             setDrawing(drawing)
         }
-        holdToShape.recordSample(of: stroke, presetID: BrushStore.shared.current.id)
+        holdToShape.recordSample(of: stroke, presetID: currentBrush.id)
         if tool == .pen { DebugLog.add(Self.pencilKitStrokeSummary(stroke)) }
         // 虛線：筆放開後把這一筆切成一段一段
-        let preset = BrushStore.shared.current
+        let preset = currentBrush
         if tool == .pen, preset.isDashed {
             let width = ShapeRecognizer.samplePoint(of: stroke)?.size.width ?? preset.tool.width
             let pieces = DashedStroke.apply(stroke, dashed: true, lineWidth: width, preset: preset)
@@ -1289,15 +1376,16 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             return
         }
         // 對齊 PDF 文字：筆跡拿掉、改成螢光標示
-        if BrushStore.shared.current.style == .marker && settings.smartHighlight && snapHighlightToText(stroke) {
+        if preset.style == .marker && settings.smartHighlight && snapHighlightToText(stroke) {
             drawing.strokes.removeLast()
             setDrawing(drawing)
             return
         }
-        // 螢光筆畫得接近直線 → 自動拉直；比較歪就保持原樣
+        // 螢光筆畫得接近直線 → 自動拉直；比較歪就保持原樣。
+        // 直線是新做的一筆（沒有上面的遮罩）：一樣把超出頁面的部分遮掉
         if tool == .highlighter,
-           let straight = ShapeRecognizer.straightenIfNearlyStraight(stroke, preset: BrushStore.shared.current) {
-            drawing.strokes[drawing.strokes.count - 1] = straight
+           let straight = ShapeRecognizer.straightenIfNearlyStraight(stroke, preset: preset) {
+            drawing.strokes[drawing.strokes.count - 1] = maskedToPage(straight) ?? straight
             setDrawing(drawing)
         }
         if tool == .highlighter { keepHighlightsBelowInk() }

@@ -21,21 +21,51 @@ struct TabState: Codable {
 }
 
 extension Notification.Name {
-    /// 有筆記本要打開（object 是筆記本 id）：分頁畫面已經開著時，要切過去
+    /// 有筆記本要打開（object 是那個視窗的 TabStore，userInfo["id"] 是筆記本 id）：分頁畫面已經開著時，要切過去。
+    /// 只有同一個視窗的分頁畫面要切（每個視窗有自己的分頁）
     static let notebookTabOpened = Notification.Name("notebookTabOpened")
 }
 
+/// 一個視窗開著的分頁（iPad 可以開好幾個 PaperNote 視窗，每個視窗有自己的分頁）
 final class TabStore {
-    static let shared = TabStore()
+    /// 第一個視窗。只開一個視窗時就是它，用原本的存檔位置：更新前開著的分頁都還在
+    static let mainWindowID = "main"
+    static let shared = TabStore(windowID: mainWindowID)
+    private static var others: [String: TabStore] = [:]
 
+    /// 這個視窗的分頁
+    static func forWindow(_ windowID: String) -> TabStore {
+        if windowID == mainWindowID { return shared }
+        if let s = others[windowID] { return s }
+        let s = TabStore(windowID: windowID)
+        others[windowID] = s
+        return s
+    }
+
+    /// 視窗被關掉了（系統丟掉那個視窗）：它的分頁不用再記。
+    /// 第一個視窗的不刪：從多工畫面滑掉 App 也會丟掉視窗，下次打開分頁要還在（和只有一個視窗時一樣）
+    static func forget(windowID: String) {
+        guard windowID != mainWindowID else { return }
+        others[windowID] = nil
+        UserDefaults.standard.removeObject(forKey: storageKey(windowID))
+    }
+
+    static func storageKey(_ windowID: String) -> String {
+        windowID == mainWindowID ? "tabs.state.v1" : "tabs.state.v1.\(windowID)"
+    }
+
+    let windowID: String
     private(set) var state = TabState()
     /// 開啟時要跳到的頁面（從我的最愛點進來）
     var pendingPage: [UUID: UUID] = [:]
-    private let key = "tabs.state.v1"
+    private let key: String
 
     static let groupColors = ["#1E88E5FF", "#43A047FF", "#FB8C00FF", "#8E24AAFF", "#E53935FF", "#00897BFF", "#6D4C41FF"]
 
-    private init() {
+    /// 一般用 forWindow 拿（同一個視窗共用一份）；測試可以自己建
+    init(windowID: String) {
+        self.windowID = windowID
+        key = Self.storageKey(windowID)
         if let data = UserDefaults.standard.data(forKey: key),
            let s = try? JSONDecoder().decode(TabState.self, from: data) {
             state = s
@@ -70,8 +100,11 @@ final class TabStore {
         state.active = id
         expandGroupContaining(id)
         persist()
-        NotificationCenter.default.post(name: .notebookTabOpened, object: id)
+        NotificationCenter.default.post(name: .notebookTabOpened, object: self, userInfo: ["id": id])
     }
+
+    /// 這本筆記本開在這個視窗的分頁裡
+    func contains(_ id: UUID) -> Bool { state.tabs.contains { $0.notebookID == id } }
 
     func activate(_ id: UUID) {
         state.active = id

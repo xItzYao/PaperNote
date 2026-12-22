@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 @main
 struct PaperNoteApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = LibraryStore.shared
 
     var body: some Scene {
@@ -29,8 +30,10 @@ struct OpenRequest: Identifiable {
 struct RootView: View {
     @EnvironmentObject var store: LibraryStore
     @Environment(\.requestReview) private var requestReview
+    /// 這個視窗的 id：重開 App 時每個視窗找回自己的分頁（iPad 可以開好幾個視窗）
+    @SceneStorage("windowID") private var windowID = ""
+    @StateObject private var window = AppWindow()
     @State private var path: [FolderRoute] = []
-    @State private var showEditor = false
     @State private var importError: String?
     @State private var importSummary: String?
     /// 從別的 App 分享進來、還沒選好要放哪個資料夾的檔案
@@ -45,15 +48,21 @@ struct RootView: View {
                     FolderView(folderID: route.id, open: open)
                 }
         }
+        .environment(\.appWindow, window)
+        .background(WindowSceneReader { window.scene = $0 })
         .sheet(isPresented: importPickerShown(inEditor: false), onDismiss: runImportAfterDismiss) { importPicker }
-        .fullScreenCover(isPresented: $showEditor) {
-            TabsHost { showEditor = false }
+        .fullScreenCover(isPresented: $window.showEditor) {
+            TabsHost(window: window) { window.showEditor = false }
                 .ignoresSafeArea(.keyboard)
                 .ignoresSafeArea(.container, edges: .bottom)
                 // 筆記本開著的時候分享進來：選資料夾的視窗從筆記本上面跳出來
                 .sheet(isPresented: importPickerShown(inEditor: true), onDismiss: runImportAfterDismiss) { importPicker }
         }
         .onAppear {
+            setUpWindow()
+            // 下面是 App 啟動時做一次的事（每個視窗出現時都會跑 onAppear）
+            guard !Self.launched else { return }
+            Self.launched = true
             BackupManager.shared.start()
             if !ReviewPrompt.isTestRun, ReviewPrompt.recordLaunch() {
                 // 等資料庫畫面出來一下再問
@@ -66,7 +75,7 @@ struct RootView: View {
             // App Store 截圖：清空資料庫、放示範筆記，打開要截的那一頁（書櫃那張不打開）
             if ScreenshotDemo.isOn {
                 if let target = ScreenshotDemo.build(store: store) {
-                    for id in target.otherTabs { TabStore.shared.open(id, page: nil) }
+                    for id in target.otherTabs { window.tabs.open(id, page: nil) }
                     open(target.notebook, target.page)
                 } else {
                     ScreenshotDemo.markReady(in: nil, after: 4)
@@ -89,7 +98,15 @@ struct RootView: View {
                     // 從最後一頁開始（測拉過最後一頁新增頁面）
                     if ProcessInfo.processInfo.arguments.contains("-uiTestOpenLastPage") { startPage = s.document.pages.last?.id }
                 }
-                open(meta.id, startPage)
+                if ProcessInfo.processInfo.arguments.contains("-uiTestNewWindow") {
+                    // UI 測試（多視窗）：在新視窗打開。等這個視窗開好再要新視窗
+                    let from = window.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        WindowRegistry.shared.openInNewWindow(meta.id, page: startPage, from: from)
+                    }
+                } else {
+                    open(meta.id, startPage)
+                }
             }
             // UI 測試：模擬從別的 App 用 PaperNote 打開一個 PDF
             if ProcessInfo.processInfo.arguments.contains("-uiTestSharePDF") {
@@ -101,6 +118,13 @@ struct RootView: View {
                 try? data.write(to: url)
                 pendingImport = ShareItem(url: url)
             }
+        }
+        // 開著的視窗只接分享進來的檔案（file://），不然 SwiftUI 會為每個分享進來的檔案開一個新視窗。
+        // 「在新視窗打開」、把分頁拖到畫面邊緣才開新視窗
+        .handlesExternalEvents(preferring: ["file://"], allowing: ["file://"])
+        .onContinueUserActivity(OpenNotebookActivity.type) { activity in
+            guard let request = OpenNotebookActivity.parse(activity) else { return }
+            claimAndOpen(request.notebook, request.page)
         }
         .onOpenURL { url in
             guard ["pdf", "zip", "papernote"].contains(url.pathExtension.lowercased()) else { return }
@@ -119,13 +143,42 @@ struct RootView: View {
         }
     }
 
+    /// App 啟動時只做一次的事做過了
+    private static var launched = false
+
+    /// 這個視窗第一次出現：決定 id、登記。剛在別的視窗按了「在新視窗打開」的話，打開那本
+    private func setUpWindow() {
+        guard !window.isSetUp else { return }
+        let registry = WindowRegistry.shared
+        var id = windowID
+        let fresh = id.isEmpty
+        if fresh || registry.window(id) != nil {
+            id = registry.newWindowID()
+            windowID = id
+        }
+        window.setUp(id: id)
+        registry.register(window)
+        if fresh, let request = registry.takePendingNewWindow() {
+            claimAndOpen(request.notebook, request.page)
+        }
+    }
+
     private func open(_ notebook: UUID, _ page: UUID?) {
-        TabStore.shared.open(notebook, page: page)
-        showEditor = true
+        setUpWindow()
+        // 已經在別的視窗開著：跳到那個視窗（同一本只能在一個視窗開著，不然兩邊存檔會互相蓋掉）
+        if WindowRegistry.shared.showElsewhere(notebook, page: page, besides: window.id) { return }
+        window.show(notebook, page: page)
+    }
+
+    /// 這本要在這個視窗打開（新視窗、拖出來的分頁）：別的視窗開著的話先關掉那邊的分頁（會先存檔）
+    private func claimAndOpen(_ notebook: UUID, _ page: UUID?) {
+        setUpWindow()
+        WindowRegistry.shared.takeAway(notebook, besides: window.id)
+        window.show(notebook, page: page)
     }
 
     private func importPickerShown(inEditor: Bool) -> Binding<Bool> {
-        Binding(get: { pendingImport != nil && showEditor == inEditor }, set: { if !$0 { pendingImport = nil } })
+        Binding(get: { pendingImport != nil && window.showEditor == inEditor }, set: { if !$0 { pendingImport = nil } })
     }
 
     @ViewBuilder
@@ -192,8 +245,12 @@ struct ShareItem: Identifiable {
 
 struct FolderView: View {
     @EnvironmentObject var store: LibraryStore
+    @Environment(\.appWindow) private var appWindow
     let folderID: UUID?
     let open: (UUID, UUID?) -> Void
+
+    /// 這個視窗的分頁
+    private var tabs: TabStore { appWindow?.tabs ?? .shared }
 
     @State private var search = ""
     @State private var showImporter = false
@@ -273,7 +330,7 @@ struct FolderView: View {
             // 左邊：找文件、回到筆記本、我的最愛文件、新增（文件的操作）
             ToolbarItemGroup(placement: .topBarLeading) {
                 searchField
-                if let active = TabStore.shared.state.active {
+                if let active = tabs.state.active {
                     Button { open(active, nil) } label: {
                         Label(L("回到分頁"), systemImage: "rectangle.stack")
                     }
@@ -792,6 +849,8 @@ struct FolderView: View {
             Group {
             Button { showBatchMove = true } label: { Label(L("移動到…"), systemImage: "folder") }
             Button {
+                // 別的視窗開著的筆記本先存檔：複製的是存好的檔案
+                WindowRegistry.shared.saveAllOpen()
                 for item in selectedItems {
                     switch item {
                     case let .folder(f): store.duplicateFolder(f.id)
@@ -821,15 +880,24 @@ struct FolderView: View {
             case let .folder(f): store.trashFolder(f.id)
             case let .notebook(n):
                 store.trashNotebook(n.id)
-                TabStore.shared.close(n.id)
+                tabs.close(n.id)
             }
         }
+        // 別的視窗開著移到垃圾桶的筆記本（資料夾裡的也算）：那邊也關掉（會先存檔）
+        WindowRegistry.shared.closeTrashed()
     }
 
     @ViewBuilder
     private func itemMenu(_ item: LibraryItem) -> some View {
         Button { renameText = item.name; renameTarget = item } label: { Label(L("重新命名"), systemImage: "pencil") }
+        if case let .notebook(n) = item, UIApplication.shared.supportsMultipleScenes {
+            Button {
+                WindowRegistry.shared.openInNewWindow(n.id, page: nil, from: appWindow?.id)
+            } label: { Label(L("在新視窗打開"), systemImage: "macwindow.badge.plus") }
+        }
         Button {
+            // 別的視窗開著的筆記本先存檔：複製的是存好的檔案
+            WindowRegistry.shared.saveAllOpen()
             switch item {
             case let .folder(f): store.duplicateFolder(f.id)
             case let .notebook(n): store.duplicateNotebook(n.id)
@@ -837,7 +905,11 @@ struct FolderView: View {
         } label: { Label(L("複製"), systemImage: "plus.square.on.square") }
         Button { moveTarget = item } label: { Label(L("移動到…"), systemImage: "folder") }
         if case let .notebook(n) = item {
-            Button { exportTarget = n } label: { Label(L("匯出…"), systemImage: "square.and.arrow.up") }
+            Button {
+                // 別的視窗開著這本：先存檔，匯出的是存好的檔案
+                WindowRegistry.shared.saveIfOpen(n.id)
+                exportTarget = n
+            } label: { Label(L("匯出…"), systemImage: "square.and.arrow.up") }
         }
         Divider()
         Button(role: .destructive) { moveToTrash([item]) } label: { Label(L("刪除"), systemImage: "trash") }

@@ -1,21 +1,33 @@
 import UIKit
 import SwiftUI
 
-/// 多分頁容器：上方分頁列（含群組），下方是目前的筆記本
+/// 多分頁容器：上方分頁列（含群組），下方是目前的筆記本。每個視窗一個，用那個視窗的分頁（store）
 final class TabsViewController: UIViewController {
     var onExit: (() -> Void)?
 
-    private let store = TabStore.shared
+    let store: TabStore
     private let tabBar = UIView()
     private let scroll = UIScrollView()
     private let stack = UIStackView()
     private let container = UIView()
     private var editors: [UUID: NotebookViewController] = [:]
-    private var recent: [UUID] = []
-    private let maxLoaded = 4
     /// 拖曳排序時的插入位置提示
     private let dropMarker = UIView()
     private weak var dropHighlighted: UIView?
+    /// 所在的視窗（視窗被關掉時 view.window 可能已經沒了）
+    private weak var scene: UIWindowScene?
+
+    init(store: TabStore = .shared) {
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        scene = view.window?.windowScene ?? scene
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -83,15 +95,19 @@ final class TabsViewController: UIViewController {
             container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        // 在編輯畫面改了筆記本名稱：分頁上的名稱跟著改
+        // 筆記本改名了（在編輯畫面改的，或在別的視窗的資料庫改的）：分頁上的名稱跟著改
         NotificationCenter.default.addObserver(forName: .notebookRenamed, object: nil, queue: .main) { [weak self] _ in
             self?.rebuildTabs()
         }
 
-        // 筆記本開著的時候從別的 App 分享 PDF 進來：匯入後要切到那一本（之前只改了分頁資料，畫面沒跟著換）
-        NotificationCenter.default.addObserver(self, selector: #selector(notebookTabOpened(_:)), name: .notebookTabOpened, object: nil)
+        // 筆記本開著的時候從別的 App 分享 PDF 進來：匯入後要切到那一本（之前只改了分頁資料，畫面沒跟著換）。
+        // 只聽這個視窗的分頁：別的視窗打開的不關這裡的事
+        NotificationCenter.default.addObserver(self, selector: #selector(notebookTabOpened(_:)), name: .notebookTabOpened, object: store)
+        // 這個視窗被關掉：存檔、更新縮圖
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDidDisconnect(_:)), name: UIScene.didDisconnectNotification, object: nil)
 
         store.prune(existing: Set(LibraryStore.shared.visibleNotebooks.map(\.id)))
+        if ProcessInfo.processInfo.arguments.contains("-uiTestNewWindow") { addWindowTestHooks() }
         if let a = store.state.active {
             show(a)
         } else {
@@ -99,11 +115,51 @@ final class TabsViewController: UIViewController {
         }
     }
 
+    /// UI 測試（多視窗）：這是哪個視窗、App 現在開了幾個視窗；按鈕關掉這個視窗
+    private func addWindowTestHooks() {
+        let info = UILabel()
+        info.font = .systemFont(ofSize: 9)
+        info.textColor = .secondaryLabel
+        info.accessibilityIdentifier = "uiTestWindow"
+        info.isAccessibilityElement = true
+        let close = UIButton(type: .system)
+        close.setTitle("close window", for: .normal)
+        close.titleLabel?.font = .systemFont(ofSize: 9)
+        close.accessibilityIdentifier = "uiTestCloseWindow"
+        close.addAction(UIAction { [weak self] _ in
+            guard let session = self?.view.window?.windowScene?.session else { return }
+            UIApplication.shared.requestSceneSessionDestruction(session, options: nil, errorHandler: nil)
+        }, for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [info, close])
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            row.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
+        ])
+        let kind = store.windowID == TabStore.mainWindowID ? "main" : "other"
+        let update = { [weak info] in
+            info?.text = "\(kind) scenes=\(UIApplication.shared.connectedScenes.count)"
+            info?.accessibilityLabel = info?.text
+        }
+        update()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak info] t in
+            if info == nil { t.invalidate() } else { update() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     // MARK: - 切換分頁
 
     @objc private func notebookTabOpened(_ note: Notification) {
-        guard let id = note.object as? UUID else { return }
+        guard let id = note.userInfo?["id"] as? UUID else { return }
         show(id)
+    }
+
+    @objc private func sceneDidDisconnect(_ note: Notification) {
+        guard let s = note.object as? UIScene, s === (view.window?.windowScene ?? scene) else { return }
+        for e in editors.values { e.prepareForClose() }
     }
 
     /// 現在顯示的筆記本（載入的分頁都留在畫面裡，沒在看的藏起來）
@@ -162,9 +218,8 @@ final class TabsViewController: UIViewController {
         vc.didBecomeActiveTab()
         lap("activate")
         store.activate(id)
-        recent.removeAll { $0 == id }
-        recent.insert(id, at: 0)
-        evictIfNeeded()
+        // 所有視窗加起來只留最近看過的幾本在記憶體裡
+        LoadedEditors.shared.touch(id, owner: self)
         lap("evict")
         rebuildTabs()
         lap("tabs+layout")
@@ -182,14 +237,38 @@ final class TabsViewController: UIViewController {
         return vc
     }
 
-    /// 只保留最近用過的幾本在記憶體中，其他存檔後釋放
-    private func evictIfNeeded() {
-        while recent.count > maxLoaded, let old = recent.popLast() {
-            if let e = editors.removeValue(forKey: old) {
-                e.prepareForClose()
-                detach(e)
-            }
-        }
+    /// 釋放這本的編輯畫面（先存檔），分頁留著：切回來再重新載入（LoadedEditors 決定）
+    func unload(_ id: UUID) {
+        guard let e = editors.removeValue(forKey: id) else { return }
+        e.prepareForClose()
+        detach(e)
+    }
+
+    /// 載入中的這本先存檔（別的視窗要複製、匯出它）
+    func saveIfLoaded(_ id: UUID) {
+        editors[id]?.saveNow()
+    }
+
+    func saveAllLoaded() {
+        for e in editors.values { e.saveNow() }
+    }
+
+    /// 這本搬到別的視窗了（或移到垃圾桶）：存檔、關掉這裡的分頁（全部關完就回資料庫）
+    func closeTabMovedAway(_ id: UUID) {
+        closeTab(id)
+    }
+
+    /// 從別的視窗拖過來的分頁：搬到這個視窗（那邊先存檔、關掉分頁），切到這本
+    func adoptTab(_ id: UUID) {
+        guard !store.contains(id) else { return }
+        WindowRegistry.shared.takeAway(id, besides: store.windowID)
+        store.open(id, page: nil)
+    }
+
+    /// 「移到新視窗」：存檔、關掉這裡的分頁，在新視窗打開
+    private func moveToNewWindow(_ id: UUID) {
+        closeTab(id)
+        WindowRegistry.shared.openNewWindow(id, nil, store.windowID)
     }
 
     private func closeTab(_ id: UUID) {
@@ -197,7 +276,7 @@ final class TabsViewController: UIViewController {
             e.prepareForClose()
             detach(e)
         }
-        recent.removeAll { $0 == id }
+        LoadedEditors.shared.remove(id, owner: self)
         if let next = store.close(id) {
             show(next)
         } else {
@@ -209,7 +288,7 @@ final class TabsViewController: UIViewController {
         for e in editors.values { e.prepareForClose() }
         for e in editors.values { detach(e) }
         editors = [:]
-        recent = []
+        LoadedEditors.shared.removeAll(owner: self)
         onExit?()
     }
 
@@ -353,14 +432,19 @@ final class TabsViewController: UIViewController {
                 self?.rebuildTabs()
             })
         }
+        if UIApplication.shared.supportsMultipleScenes {
+            items.append(UIAction(title: L("移到新視窗"), image: UIImage(systemName: "macwindow.badge.plus")) { [weak self] _ in
+                self?.moveToNewWindow(id)
+            })
+        }
         items.append(UIAction(title: L("關閉其他分頁"), image: UIImage(systemName: "xmark.square")) { [weak self] _ in
             guard let self else { return }
             for (other, e) in self.editors where other != id {
                 e.prepareForClose()
                 self.detach(e)
                 self.editors[other] = nil
+                LoadedEditors.shared.remove(other, owner: self)
             }
-            self.recent = self.recent.filter { $0 == id }
             self.store.closeOthers(than: id)
             self.show(id)
         })
@@ -392,8 +476,8 @@ final class TabsViewController: UIViewController {
                         e.prepareForClose()
                         self.detach(e)
                     }
+                    LoadedEditors.shared.remove(id, owner: self)
                 }
-                self.recent.removeAll { ids.contains($0) }
                 self.store.closeGroup(g.id)
                 if let a = self.store.state.active { self.show(a) } else { self.exitToLibrary() }
             },
@@ -446,7 +530,12 @@ extension TabsViewController: UIContextMenuInteractionDelegate, UIDragInteractio
 
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
         guard let chip = interaction.view as? TabChip, let id = chip.notebookID else { return [] }
-        let item = UIDragItem(itemProvider: NSItemProvider(object: id.uuidString as NSString))
+        let provider = NSItemProvider(object: id.uuidString as NSString)
+        // 拖到畫面邊緣放開：開新視窗打開這本（iPad 多視窗）
+        if UIApplication.shared.supportsMultipleScenes {
+            provider.registerObject(OpenNotebookActivity.make(id, page: nil), visibility: .all)
+        }
+        let item = UIDragItem(itemProvider: provider)
         item.localObject = id
         return [item]
     }
@@ -517,7 +606,11 @@ extension TabsViewController: UIContextMenuInteractionDelegate, UIDragInteractio
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         guard let dragged = session.localDragSession?.items.first?.localObject as? UUID else { return }
-        switch dropPlan(session) {
+        let plan = dropPlan(session)
+        if case .none = plan { return }
+        // 從別的視窗的分頁列拖過來的：先搬到這個視窗，再放到放開的位置
+        adoptTab(dragged)
+        switch plan {
         case let .join(chip):
             if let gid = chip.groupID {
                 // 拖到群組上 → 加入群組
@@ -557,11 +650,13 @@ extension TabsViewController: UIContextMenuInteractionDelegate, UIDragInteractio
 }
 
 struct TabsHost: UIViewControllerRepresentable {
+    let window: AppWindow
     let onExit: () -> Void
 
     func makeUIViewController(context: Context) -> TabsViewController {
-        let vc = TabsViewController()
+        let vc = TabsViewController(store: window.tabs)
         vc.onExit = onExit
+        window.tabsController = vc
         return vc
     }
 

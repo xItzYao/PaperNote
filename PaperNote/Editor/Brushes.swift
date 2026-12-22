@@ -116,7 +116,7 @@ enum FavoriteColors {
 
     static var all: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
     /// 每改一次就加一（見 NotebookViewController.toolInputs）
-    private(set) static var revision = 0
+    private(set) static var revision = 0 { didSet { NotificationCenter.default.post(name: .toolInputsChanged, object: nil) } }
 
     /// 已經有了（或滿了）回傳 false
     @discardableResult
@@ -183,10 +183,11 @@ final class BrushStore {
 
     private(set) var allPresets: [BrushPreset]
     private var currentIDs: [BrushCategory: UUID] = [:]
-    /// 目前工具是筆還是螢光筆（由編輯器設定）
-    var activeCategory: BrushCategory = .pen { didSet { if activeCategory != oldValue { revision += 1 } } }
-    /// 筆刷、目前選的那支、筆還是螢光筆，每改一次就加一（見 NotebookViewController.toolInputs）
-    private(set) var revision = 0
+    /// 最近換工具的那本用筆還是螢光筆（presets、current 看這個；沒有編輯器的地方、測試用）。
+    /// 編輯器自己看 brushCategory：iPad 兩個視窗可以一個用筆、一個用螢光筆
+    var activeCategory: BrushCategory = .pen
+    /// 筆刷、各類目前選的那支，每改一次就加一（見 NotebookViewController.toolInputs）
+    private(set) var revision = 0 { didSet { NotificationCenter.default.post(name: .toolInputsChanged, object: nil) } }
     private let key = "brushPresets.v1"
 
     var presets: [BrushPreset] { presets(activeCategory) }

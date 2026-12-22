@@ -42,6 +42,8 @@ final class NotebookSession {
     init(id: UUID) throws {
         self.id = id
         directory = LibraryStore.shared.notebookURL(id)
+        // 剛關掉的那一本可能還在背景寫：等寫完再讀，不然讀到的是舊的，之後存檔會把剛寫的蓋掉
+        Self.finishPendingWrites(in: directory)
         let data = try Data(contentsOf: Self.documentURL(in: directory))
         document = try JSONDecoder.app.decode(NotebookDocument.self, from: data)
         savedDocument = document
@@ -226,18 +228,18 @@ final class NotebookSession {
     // MARK: Save
 
     /// 只寫有改的檔案；什麼都沒改（只是打開看、螢幕變暗）就不動任何檔案，修改日期也不變，
-    /// 雲端備份才不會以為有改
+    /// 雲端備份才不會以為有改。
+    /// document.json 交給背景寫（見 DocumentWriter）：整本編成 JSON（自製筆刷的每一個點）要幾百毫秒，
+    /// 在這裡做的話，停筆 1.5 秒自動存檔、切分頁的時候，那段時間寫字、捲動都會卡住
     func save() {
         var changed = false
         if document != savedDocument {
-            do {
-                let data = try JSONEncoder.app.encode(document)
-                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-                try data.write(to: Self.documentURL(in: directory), options: .atomic)
-                savedDocument = document
-                changed = true
-            } catch {
-                print("Save document failed: \(error)")
+            let doc = document
+            savedDocument = doc
+            changed = true
+            DocumentWriter.write(doc, to: directory) { [weak self] in
+                // 沒寫成功（例如空間不夠）：下次存檔再寫一次
+                self?.savedDocument = nil
             }
         }
         let ids = Set(document.pages.map(\.id) + trashedPages.map(\.page.id))
@@ -323,5 +325,69 @@ final class NotebookSession {
                 writeThumbnail(pageIndex: i)
             }
         }
+    }
+}
+
+extension NotebookSession {
+    /// 等背景還沒寫完的 document.json 寫完。dir：只等這一本（沒排著就馬上回來，不用等別本）；nil＝全部。
+    /// 要從磁碟讀筆記本的檔案（重新打開、匯出）、刪除或複製筆記本、App 要離開之前呼叫
+    static func finishPendingWrites(in dir: URL? = nil) { DocumentWriter.finish(dir) }
+
+    /// 等全部寫完，給背景的工作（雲端備份）用，不佔住執行緒
+    static func pendingWritesFinished() async { await DocumentWriter.finished() }
+}
+
+/// document.json 在背景排隊寫，一次寫一本。同一本還沒輪到的舊版本直接換成最新的：只寫最後那一版
+private enum DocumentWriter {
+    private static let queue = DispatchQueue(label: "PaperNote.DocumentWriter", qos: .utility)
+    private static let lock = NSLock()
+    /// 每本（資料夾）排著、還沒開始寫的最新版本；寫失敗時在主執行緒呼叫 failed
+    private static var waiting: [URL: (doc: NotebookDocument, failed: () -> Void)] = [:]
+    /// 正在寫的那一本
+    private static var writing: URL?
+
+    /// 在主執行緒呼叫
+    static func write(_ doc: NotebookDocument, to dir: URL, failed: @escaping () -> Void) {
+        lock.lock()
+        let queued = waiting[dir] != nil
+        waiting[dir] = (doc, failed)
+        lock.unlock()
+        // 已經排了一個還沒開始的：它開始時拿的就是這一版
+        guard !queued else { return }
+        queue.async {
+            lock.lock()
+            let job = waiting.removeValue(forKey: dir)
+            writing = dir
+            lock.unlock()
+            defer {
+                lock.lock()
+                writing = nil
+                lock.unlock()
+            }
+            // 資料夾不在了：筆記本已經永久刪除，不要再建回來
+            guard let job, FileManager.default.fileExists(atPath: dir.path) else { return }
+            do {
+                let data = try JSONEncoder.app.encode(job.doc)
+                try data.write(to: NotebookSession.documentURL(in: dir), options: .atomic)
+            } catch {
+                print("Save document failed: \(error)")
+                DispatchQueue.main.async(execute: job.failed)
+            }
+        }
+    }
+
+    /// 在主執行緒呼叫（排新的工作也只在主執行緒，查完之後不會突然多出這一本的工作）
+    static func finish(_ dir: URL?) {
+        if let dir {
+            lock.lock()
+            let busy = waiting[dir] != nil || writing == dir
+            lock.unlock()
+            guard busy else { return }
+        }
+        queue.sync {}
+    }
+
+    static func finished() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { done.resume() } }
     }
 }

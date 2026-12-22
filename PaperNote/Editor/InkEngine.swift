@@ -856,7 +856,7 @@ struct InkDraft {
 
 extension NotebookViewController {
     /// 「筆」工具目前用自製筆刷（只有原子筆，見 InkStyle.usesCustomInk）
-    var customInkActive: Bool { tool == .pen && settings.customInk && BrushStore.shared.current.style.usesCustomInk }
+    var customInkActive: Bool { tool == .pen && settings.customInk && currentBrush.style.usesCustomInk }
 
     func setupInkCapture() {
         inkRecognizer.coordinateView = pagesContainer
@@ -880,7 +880,7 @@ extension NotebookViewController {
 
     func inkBegan(_ s: InkCaptureRecognizer.Sample) {
         if let p = paletteOverlay, p.mode == .launcher { dismissPalette() }
-        let preset = BrushStore.shared.current
+        let preset = currentBrush
         var d = InkDraft(points: [], colorHex: preset.colorHex, baseWidth: max(preset.width, 0.1),
                          style: preset.style, dashPreset: preset.isDashed ? preset : nil)
         let w = d.baseWidth

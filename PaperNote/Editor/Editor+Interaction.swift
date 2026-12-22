@@ -1953,7 +1953,7 @@ extension NotebookViewController {
         guard rects.contains(where: { $0.insetBy(dx: 0, dy: -8).intersects(b) }) else { return false }
         let o = contentOrigin(i)
         // 畫在文字底下，用「和白色混合」模擬透明度，深淺和一般螢光筆跡一致
-        let preset = BrushStore.shared.current
+        let preset = currentBrush
         let color = preset.color.lightened(1 - preset.effectiveOpacity).hexString
         updatePage(i) { $0.highlights.append(TextHighlight(rects: rects.map { $0.offsetBy(dx: -o.x, dy: -o.y) }, colorHex: color)) }
         return true

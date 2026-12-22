@@ -567,6 +567,8 @@ final class LibraryStore: ObservableObject {
         copy.folderId = folder
         copy.created = Date()
         copy.modified = Date()
+        // 背景還在寫的先寫完，複製到的才是最新的
+        NotebookSession.finishPendingWrites(in: notebookURL(nb.id))
         do {
             try fm.copyItem(at: notebookURL(nb.id), to: notebookURL(copy.id))
             index.notebooks.append(copy)
@@ -576,6 +578,8 @@ final class LibraryStore: ObservableObject {
     }
 
     func deleteNotebook(_ id: UUID) {
+        // 背景還在寫的先寫完：刪到一半又寫進去的話，資料夾刪不掉，下次打開 App 會被當成遺失的筆記本找回來
+        NotebookSession.finishPendingWrites(in: notebookURL(id))
         try? fm.removeItem(at: notebookURL(id))
         if notebook(id) != nil { index.purgedNotebooks.append(PurgedItem(id: id, purgedAt: Date())) }
         index.notebooks.removeAll { $0.id == id }
@@ -588,8 +592,11 @@ final class LibraryStore: ObservableObject {
         var meta = index.notebooks[i]
         change(&meta)
         guard meta != index.notebooks[i] else { return }
+        let renamed = meta.title != index.notebooks[i].title
         index.notebooks[i] = meta
         save()
+        // 開著這本的分頁、編輯畫面跟著改名稱（可能開在別的視窗）
+        if renamed { NotificationCenter.default.post(name: .notebookRenamed, object: id) }
     }
 
     func allFavorites() -> [(notebook: NotebookMeta, favorite: FavoriteRef)] {
