@@ -499,6 +499,14 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
             l.isAccessibilityElement = true
             view.addSubview(l)
             uiTestDump = l
+            let touch = UILabel(frame: CGRect(x: 2, y: 0, width: 2, height: 2))
+            touch.accessibilityIdentifier = "lastTouch"
+            touch.accessibilityLabel = "-"
+            touch.isAccessibilityElement = true
+            view.addSubview(touch)
+            let trace = UITestTouchTrace()
+            trace.onSummary = { [weak touch] in touch?.accessibilityLabel = $0 }
+            canvas.addGestureRecognizer(trace)
             let o = UILabel(frame: CGRect(x: 0, y: 2, width: 2, height: 2))
             o.accessibilityIdentifier = "scrollOffset"
             o.accessibilityLabel = "0"

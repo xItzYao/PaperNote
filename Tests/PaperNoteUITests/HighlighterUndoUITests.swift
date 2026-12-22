@@ -26,10 +26,7 @@ final class HighlighterUndoUITests: XCTestCase {
 
     /// hold：畫完停在終點不放（停住變直線）
     private func draw(y: CGFloat, hold: TimeInterval = 0) {
-        let w = app.windows.firstMatch
-        let a = w.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y))
-        let b = w.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: y + 0.03))
-        a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: hold)
+        app.drawOnCanvas(from: CGVector(dx: 0.3, dy: y), to: CGVector(dx: 0.6, dy: y + 0.03), hold: hold)
     }
 
     /// 畫一筆、上一步、再畫一筆：只剩新的那一筆
