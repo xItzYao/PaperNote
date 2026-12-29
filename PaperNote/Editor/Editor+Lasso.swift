@@ -398,7 +398,9 @@ extension NotebookViewController {
                 s.transform = s.transform.concatenating(t)
                 return s
             }
-            if let img = inkPreviewImage(pk, lassoMoveInk.map { InkGeometry.applying($0, t) }, rect: r) {
+            // 拖曳中一直重畫：最多一個螢幕的像素，才跟得上手
+            let screen = canvas.bounds.width * canvas.bounds.height * traitCollection.displayScale * traitCollection.displayScale
+            if let img = inkPreviewImage(pk, lassoMoveInk.map { InkGeometry.applying($0, t) }, rect: r, maxPixels: screen) {
                 overlay.showLassoPreview(img, frame: r)
             }
         }
@@ -534,10 +536,11 @@ extension NotebookViewController {
         CATransaction.commit()
     }
 
-    /// 移動中的預覽圖：PencilKit 筆跡和自製筆刷的筆跡畫在一起（rect 是文件座標）；沒有筆跡回傳 nil
-    func inkPreviewImage(_ pk: [PKStroke], _ ink: [InkStroke], rect: CGRect) -> UIImage? {
+    /// 移動中的預覽圖：PencilKit 筆跡和自製筆刷的筆跡畫在一起（rect 是文件座標）；沒有筆跡回傳 nil。
+    /// 照螢幕的解析度畫，拖的時候和原本一樣清楚；圈得很大又放得很大才會超過 maxPixels，降低解析度
+    func inkPreviewImage(_ pk: [PKStroke], _ ink: [InkStroke], rect: CGRect, maxPixels: CGFloat = PageInkView.maxBitmapPixels) -> UIImage? {
         guard !pk.isEmpty || !ink.isEmpty, !rect.isNull, rect.width > 0, rect.height > 0 else { return nil }
-        let scale = min(3, max(1, canvas.zoomScale * traitCollection.displayScale))
+        let scale = min(max(1, screenContentScale), (maxPixels / (rect.width * rect.height)).squareRoot())
         let pkImage = pk.isEmpty ? nil : PageRenderer.inkImage(PKDrawing(strokes: pk), rect: rect, scale: scale)
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = scale

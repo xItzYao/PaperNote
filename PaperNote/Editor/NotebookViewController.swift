@@ -926,9 +926,12 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         updatePageIndicator()
     }
 
-    var elementContentScale: CGFloat {
-        min(traitCollection.displayScale * canvas.zoomScale, 8)
-    }
+    /// 螢幕的解析度：放大後頁面上一點（pt）有幾個像素
+    var screenContentScale: CGFloat { traitCollection.displayScale * canvas.zoomScale }
+
+    /// 物件（表格、文字框、電路圖）的解析度：每個都是整張一次畫好，放很大時有上限，記憶體才夠。
+    /// 筆跡不用上限：放大時只畫看得到的範圍（見 PageInkView），一直照螢幕的解析度畫
+    var elementContentScale: CGFloat { min(screenContentScale, 8) }
 
     /// removeHidden：拿掉看不到的頁面。系統的動畫縮放（放開後回彈）是在動畫裡一項一項改的：先改縮放、通知捲動，
     /// 再改捲動位置、再通知一次。中間那次的縮放和捲動位置配不起來，算出來的範圍差好幾頁（越後面的頁差越多），
@@ -952,7 +955,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
                     // 筆跡先放好、有大小，configure 才會在背景準備筆跡
                     inkContainer.insertSubview(v.inkView, belowSubview: overlay)
                     v.inkView.frame = v.frame
-                    v.configure(page: page, session: session, contentScale: elementContentScale)
+                    v.configure(page: page, session: session, contentScale: elementContentScale, inkScale: screenContentScale)
                     pagesContainer.addSubview(v)
                     pageViews[page.id] = v
                 }
@@ -979,7 +982,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         guard let page = pages[safe: i], let v = pageViews[page.id] else { return }
         v.frame = pageFrames[i]
         v.inkView.frame = v.frame
-        v.configure(page: page, session: session, contentScale: elementContentScale)
+        v.configure(page: page, session: session, contentScale: elementContentScale, inkScale: screenContentScale)
         updateSelectionChrome()
     }
 
@@ -1026,7 +1029,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         zoomTrace.note("didZoom")
         // 在動畫裡（回彈、動畫縮放）：頁面跟著同一個動畫
         updateZoomLayout(followZoomAnimation: UIView.inheritedAnimationDuration > 0)
-        let s = elementContentScale
+        let s = screenContentScale
         UIView.performWithoutAnimation {
             for v in pageViews.values { v.inkView.setRenderScale(s) }
         }

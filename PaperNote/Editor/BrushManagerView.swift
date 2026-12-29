@@ -46,7 +46,7 @@ struct BrushManagerView: View {
                         Label(L("新增顏色"), systemImage: "plus.circle.fill")
                     }
                 } header: {
-                    Text(L("按右上角「編輯」可以拖曳排序、刪除；點一下可以改顏色、粗細"))
+                    Text(L("按右上角「編輯」可以拖曳排序、刪除；點一下可以改顏色、筆型"))
                 } footer: {
                     Text(L("順序會套用到工具列和調色盤。至少要保留一個。"))
                 }
@@ -88,10 +88,7 @@ struct BrushManagerView: View {
                 }
             }
             .frame(width: 34)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(p.style.title)
-                Text(L("粗細 \(String(format: "%.1f", p.width))")).font(.caption).foregroundStyle(.secondary)
-            }
+            Text(p.style.title)
             Spacer()
             if p.id == BrushStore.shared.current(category).id {
                 Image(systemName: "checkmark").foregroundStyle(Color.accentColor)

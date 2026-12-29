@@ -236,12 +236,12 @@ final class BigTableEditorTests: XCTestCase {
     /// 回報的需求：螢光筆也要像筆一樣可以調粗細
     func testHighlighterHasWidthChoices() throws {
         editor.setTool(.highlighter)
-        let saved = BrushStore.shared.current
-        defer { BrushStore.shared.update(saved) }
+        let saved = BrushStore.shared.line
+        defer { BrushStore.shared.line = saved }
         XCTAssertEqual(editor.penWidthButtons.count, 3, "螢光筆的工具列要有細、中、粗")
         XCTAssertEqual(BrushStore.shared.current.style, .marker)
         let widths = BrushStore.shared.styleWidths(.marker)
-        let slot = widths.indices.first { abs(widths[$0] - saved.width) > 0.01 } ?? 0
+        let slot = (saved.highlighterSlot + 1) % 3
         editor.penWidthButtons[slot].sendActions(for: .touchUpInside)
         XCTAssertEqual(BrushStore.shared.current.width, widths[slot], accuracy: 0.01)
         XCTAssertNil(editor.penDashButton, "螢光筆沒有虛線")

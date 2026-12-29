@@ -676,7 +676,7 @@ struct FolderView: View {
         }
         // 畫面中間的小視窗（和新增頁面同一個）：點旁邊取消
         .fullScreenCover(isPresented: $showNewNotebook) {
-            PaperPickerOverlay(title: L("新增筆記本"), confirmTitle: L("建立"), askName: true, style: .ruled, landscape: false,
+            PaperPickerOverlay(title: L("新增筆記本"), confirmTitle: L("建立"), askName: true, style: .blank, landscape: false,
                                onConfirm: { title, paper, landscape, size in
                                    let meta = store.createNotebook(title: title, folder: folderID, paper: paper, landscape: landscape, size: size)
                                    setNewNotebookShown(false)

@@ -697,22 +697,7 @@ extension NotebookViewController {
             } else {
                 UIBezierPath(ovalIn: inner).fill()
             }
-            // 粗細示意
-            let dot = min(inner.width - 6, max(2, p.width * 0.9))
-            UIColor.white.withAlphaComponent(0.85).setFill()
-            if p.style != .marker {
-                UIBezierPath(ovalIn: CGRect(x: rect.midX - dot / 4, y: rect.midY - dot / 4, width: dot / 2, height: dot / 2)).fill()
-            }
-            if p.isDashed {
-                let dash = UIBezierPath()
-                dash.move(to: CGPoint(x: inner.minX + 3, y: rect.midY))
-                dash.addLine(to: CGPoint(x: inner.maxX - 3, y: rect.midY))
-                dash.lineWidth = 2
-                dash.setLineDash([3, 2.5], count: 2, phase: 0)
-                UIColor.white.setStroke()
-                dash.stroke()
-            }
-            // 筆型字樣
+            // 筆型字樣（粗細和虛線是共用的設定，看右邊的按鈕，不畫在顏色上）
             let mark: String
             switch p.style {
             case .pencil: mark = L("鉛")
@@ -828,8 +813,8 @@ extension NotebookViewController {
 
     // MARK: 筆的線條樣式
 
-    /// 細、中、粗（不同粗細的橫線圖示）＋虛線：改的是目前選的這支筆。長按粗細圖示可以自訂 pt
-    /// 細、中、粗（筆和螢光筆都有）；dash：筆才有虛線
+    /// 細、中、粗（不同粗細的橫線圖示，筆和螢光筆都有）＋虛線（dash：筆才有）：
+    /// 所有顏色共用，換顏色、換筆型都不變。長按粗細圖示可以自訂 pt
     func penStyleControls(dash withDash: Bool = true) -> [UIView] {
         let names = [L("細"), L("中"), L("粗")]
         penWidthButtons = (0..<3).map { slot in
@@ -837,15 +822,13 @@ extension NotebookViewController {
             b.accessibilityLabel = names[slot]
             b.addAction(UIAction { [weak self, weak b] _ in
                 guard let self, let b else { return }
-                var p = self.currentBrush
-                let w = BrushStore.shared.styleWidths(p.style)[slot]
                 // 已經是這個粗細：再點一次打開 pt 調整（和筆刷「再點一下調整」一樣）
-                if abs(p.width - w) < 0.01 {
+                if BrushStore.shared.line.slot(self.brushCategory) == slot {
                     self.presentWidthEditor(slot: slot, from: b)
                     return
                 }
-                p.width = w
-                self.updateCurrentPreset(p)
+                BrushStore.shared.line.setSlot(slot, self.brushCategory)
+                self.lineSettingsChanged()
             }, for: .touchUpInside)
             b.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(penWidthLongPressed(_:))))
             b.tag = slot
@@ -860,10 +843,8 @@ extension NotebookViewController {
         let dash = UIButton(configuration: .plain())
         dash.accessibilityLabel = L("虛線")
         dash.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            var p = self.currentBrush
-            p.dashed = !p.isDashed
-            self.updateCurrentPreset(p)
+            BrushStore.shared.line.dashed.toggle()
+            self?.lineSettingsChanged()
         }, for: .touchUpInside)
         dash.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(penDashLongPressed(_:))))
         penDashButton = dash
@@ -871,60 +852,42 @@ extension NotebookViewController {
         return penWidthButtons + [dash]
     }
 
-    /// 長按粗細圖示：用滑桿自訂這一格的 pt（目前的筆用的是這一格就一起改）
+    /// 長按粗細圖示：用滑桿自訂這一格的 pt
     @objc func penWidthLongPressed(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began, let button = g.view as? UIButton else { return }
         presentWidthEditor(slot: button.tag, from: button)
     }
 
-    /// 自訂某一格（細／中／粗）的 pt；目前的筆用的是這一格就一起改
+    /// 自訂某一格（細／中／粗）的 pt。每種筆型各自記住（蠟筆的「細」和原子筆的「細」本來就不一樣粗）
     func presentWidthEditor(slot: Int, from button: UIView) {
         let style = currentBrush.style
-        let wasUsing = currentWidthSlot() == slot
         let editor = WidthSlotEditor(title: [L("細"), L("中"), L("粗")][slot], range: style.usableWidthRange,
                                      width: BrushStore.shared.styleWidths(style)[slot]) { [weak self] w in
-            guard let self else { return }
             BrushStore.shared.setStyleWidth(w, slot: slot, style: style)
-            if wasUsing, self.currentBrush.style == style {
-                var p = self.currentBrush
-                p.width = BrushStore.shared.styleWidths(style)[slot]
-                self.updateCurrentPreset(p)
-            } else {
-                self.refreshPenStyleControls()
-            }
+            self?.lineSettingsChanged()
         }
         presentToolPopover(UIHostingController(rootView: editor), from: button, size: CGSize(width: 300, height: 150))
     }
 
-    /// 長按虛線按鈕：調整這支筆的虛線長度與間距（打開就順便切成虛線）
+    /// 長按虛線按鈕：調整虛線的長度與間距（打開就順便切成虛線）
     @objc func penDashLongPressed(_ g: UILongPressGestureRecognizer) {
         guard g.state == .began, let button = g.view else { return }
-        var p = currentBrush
-        if !p.isDashed {
-            p.dashed = true
-            updateCurrentPreset(p)
-        }
-        let view = DashSettingsView(preset: p) { [weak self] changed in
-            // 只改虛線設定，其他欄位以最新的為準
-            guard var cur = self?.currentBrush, cur.id == changed.id else { return }
-            cur.dashLength = changed.dashLength
-            cur.gapLength = changed.gapLength
-            self?.updateCurrentPreset(cur)
+        BrushStore.shared.line.dashed = true
+        lineSettingsChanged()
+        let view = DashSettingsView(preset: currentBrush) { [weak self] changed in
+            var line = BrushStore.shared.line
+            line.dashLength = changed.dashLength
+            line.gapLength = changed.gapLength
+            BrushStore.shared.line = line
+            self?.lineSettingsChanged()
         }
         presentToolPopover(UIHostingController(rootView: view), from: button, size: CGSize(width: 320, height: 340))
     }
 
-    /// 目前的筆最接近哪一格粗細
-    private func currentWidthSlot() -> Int {
-        let p = currentBrush
-        let widths = BrushStore.shared.styleWidths(p.style)
-        return widths.indices.min { abs(widths[$0] - p.width) < abs(widths[$1] - p.width) } ?? 1
-    }
-
-    private func updateCurrentPreset(_ p: BrushPreset) {
-        BrushStore.shared.update(p)
-        setCanvasTool(p.tool)
-        refreshPresetButtons()
+    /// 共用的粗細、虛線改了：換上新的筆，更新按鈕
+    private func lineSettingsChanged() {
+        setCanvasTool(currentBrush.tool)
+        refreshPenStyleControls()
     }
 
     /// 把筆交給 PencilKit。一樣的筆不重設：每次換筆 PencilKit 都要重新準備，太頻繁會暫時不理會書寫
@@ -967,7 +930,7 @@ extension NotebookViewController {
         let p = currentBrush
         if !penWidthButtons.isEmpty {
             let widths = BrushStore.shared.styleWidths(p.style)
-            let selected = currentWidthSlot()
+            let selected = BrushStore.shared.line.slot(brushCategory)
             for (slot, b) in penWidthButtons.enumerated() where widths.indices.contains(slot) {
                 var c = b.configuration ?? .plain()
                 c.image = Self.widthIcons[slot]
@@ -1406,7 +1369,7 @@ struct WidthSlotEditor: View {
     }
 }
 
-/// 長按虛線按鈕時的設定：線段長度、間距，預覽照這支筆的顏色與粗細
+/// 長按虛線按鈕時的設定：線段長度、間距，預覽照目前的筆的顏色與粗細
 struct DashSettingsView: View {
     @State var preset: BrushPreset
     let onChange: (BrushPreset) -> Void

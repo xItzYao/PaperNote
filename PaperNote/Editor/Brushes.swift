@@ -135,10 +135,29 @@ enum FavoriteColors {
     }
 }
 
+/// 線條的粗細和虛線：整個 App 共用，不跟著哪一支常用筆刷走（換顏色時不會變）
+struct LineSettings: Codable, Equatable {
+    /// 筆、螢光筆各選哪一格：細（0）、中（1）、粗（2）。每種筆型的那一格是幾 pt 見 BrushStore.styleWidths
+    var penSlot = 1
+    var highlighterSlot = 1
+    /// 虛線（只有筆有）
+    var dashed = false
+    /// 虛線每段長度、間距（pt；nil 依粗細自動決定）
+    var dashLength: CGFloat?
+    var gapLength: CGFloat?
+
+    func slot(_ c: BrushCategory) -> Int { min(max(c == .pen ? penSlot : highlighterSlot, 0), 2) }
+
+    mutating func setSlot(_ slot: Int, _ c: BrushCategory) {
+        if c == .pen { penSlot = slot } else { highlighterSlot = slot }
+    }
+}
+
 struct BrushPreset: Codable, Identifiable, Equatable {
     var id = UUID()
     var style: InkStyle
     var colorHex: String
+    /// 粗細和下面的虛線：BrushStore 拿出來的筆刷已經換成共用的設定（見 LineSettings），存檔裡的是舊版各自記的
     var width: CGFloat
     /// 螢光筆的不透明度（nil 用預設 35%）
     var opacity: CGFloat? = nil
@@ -186,19 +205,46 @@ final class BrushStore {
     /// 最近換工具的那本用筆還是螢光筆（presets、current 看這個；沒有編輯器的地方、測試用）。
     /// 編輯器自己看 brushCategory：iPad 兩個視窗可以一個用筆、一個用螢光筆
     var activeCategory: BrushCategory = .pen
-    /// 筆刷、各類目前選的那支，每改一次就加一（見 NotebookViewController.toolInputs）
+    /// 筆刷、各類目前選的那支、共用的粗細和虛線，每改一次就加一（見 NotebookViewController.toolInputs）
     private(set) var revision = 0 { didSet { NotificationCenter.default.post(name: .toolInputsChanged, object: nil) } }
     private let key = "brushPresets.v1"
+
+    /// 粗細和虛線（整個 App 共用）
+    static let lineKey = "lineSettings.v1"
+    private var _line = LineSettings()
+    var line: LineSettings {
+        get { _line }
+        set {
+            guard newValue != _line else { return }
+            _line = newValue
+            persistLine()
+            revision += 1
+        }
+    }
+
+    private func persistLine() {
+        if let data = try? JSONEncoder().encode(_line) { UserDefaults.standard.set(data, forKey: Self.lineKey) }
+    }
+
+    /// 換上共用的粗細和虛線
+    private func withLine(_ preset: BrushPreset) -> BrushPreset {
+        var p = preset
+        p.width = styleWidths(p.style)[_line.slot(p.category)]
+        p.dashed = _line.dashed
+        p.dashLength = _line.dashLength
+        p.gapLength = _line.gapLength
+        return p
+    }
 
     var presets: [BrushPreset] { presets(activeCategory) }
     var currentID: UUID { current.id }
     var current: BrushPreset { current(activeCategory) }
 
-    func presets(_ c: BrushCategory) -> [BrushPreset] { allPresets.filter { $0.category == c } }
+    func presets(_ c: BrushCategory) -> [BrushPreset] { allPresets.filter { $0.category == c }.map(withLine) }
 
     func current(_ c: BrushCategory) -> BrushPreset {
         let list = presets(c)
-        return list.first { $0.id == currentIDs[c] } ?? list.first ?? Self.defaults(c)[0]
+        return list.first { $0.id == currentIDs[c] } ?? list.first ?? withLine(Self.defaults(c)[0])
     }
 
     private static func defaults(_ c: BrushCategory) -> [BrushPreset] {
@@ -249,9 +295,38 @@ final class BrushStore {
                 currentIDs[c] = id
             }
         }
+        loadLine()
+    }
+
+    /// 共用的粗細和虛線。之前是每支筆刷各自記：第一次照目前那支筆、那支螢光筆的，寫起來才不會突然變粗變細
+    private func loadLine() {
+        if let data = UserDefaults.standard.data(forKey: Self.lineKey), let saved = try? JSONDecoder().decode(LineSettings.self, from: data) {
+            _line = saved
+            return
+        }
+        _line = LineSettings()
+        // 全新的 App：用預設的，先不存（還原雲端備份時才會用雲端的）
+        guard UserDefaults.standard.data(forKey: key) != nil else { return }
+        for c in [BrushCategory.pen, .highlighter] {
+            let mine = allPresets.filter { $0.category == c }
+            guard let p = mine.first(where: { $0.id == currentIDs[c] }) ?? mine.first else { continue }
+            let widths = styleWidths(p.style)
+            let slot = widths.indices.min { abs(widths[$0] - p.width) < abs(widths[$1] - p.width) } ?? 1
+            _line.setSlot(slot, c)
+            // 自己調過的粗細不在三格裡：最接近的那一格改成它
+            if abs(widths[slot] - p.width) > 0.01 { setStyleWidth(p.width, slot: slot, style: p.style) }
+            if c == .pen {
+                _line.dashed = p.isDashed
+                _line.dashLength = p.dashLength
+                _line.gapLength = p.gapLength
+            }
+        }
+        persistLine()
     }
 
     private func persist() {
+        // 粗細和虛線一起存：之後打開才不會又照筆刷裡的舊值換算一次
+        persistLine()
         revision += 1
         if let data = try? JSONEncoder().encode(allPresets) {
             UserDefaults.standard.set(data, forKey: key)
@@ -417,18 +492,10 @@ struct BrushSettingsView: View {
                     ), in: 0.1...0.9)
                 }
             }
-            if preset.style == .marker {
-                Section(L("粗細：\(String(format: "%.1f", preset.width))")) {
-                    Slider(value: $preset.width, in: preset.style.widthRange)
-                    StrokePreview(preset: preset)
-                        .frame(height: 44)
-                }
-            } else {
-                // 筆的粗細在工具列的細、中、粗調整，這裡只留預覽
-                Section(L("預覽")) {
-                    StrokePreview(preset: preset)
-                        .frame(height: 44)
-                }
+            // 粗細在工具列的細、中、粗調整（所有顏色共用），這裡只留預覽
+            Section(L("預覽")) {
+                StrokePreview(preset: preset)
+                    .frame(height: 44)
             }
             if let onDelete {
                 Section {

@@ -13,6 +13,29 @@ enum TestWindow {
     }
 }
 
+/// 目前的筆、共用的粗細和虛線。筆刷存在 App 裡（別的測試、UI 測試也用同一份）：測試改了之後 restore()
+struct SavedPen {
+    private static let widthsKey = "styleWidths.monoline"
+    private let preset = BrushStore.shared.current(.pen)
+    private let line = BrushStore.shared.line
+    private let widths = UserDefaults.standard.object(forKey: SavedPen.widthsKey)
+
+    /// 換成原子筆，現在這一格粗細是 width
+    func useBallpoint(width: CGFloat) {
+        let store = BrushStore.shared
+        var p = preset
+        p.style = .monoline
+        store.update(p)
+        store.setStyleWidth(width, slot: store.line.penSlot, style: .monoline)
+    }
+
+    func restore() {
+        UserDefaults.standard.set(widths, forKey: Self.widthsKey)
+        BrushStore.shared.line = line
+        BrushStore.shared.update(preset)
+    }
+}
+
 extension UIViewController {
     /// 跳出來的電路名稱編輯器（放在 navigation controller 裡）
     var presentedNameEditor: CircuitNameEditorViewController? {

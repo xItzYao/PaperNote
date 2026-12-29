@@ -273,10 +273,6 @@ final class PaletteOverlay: UIView {
                 UIColor.systemBlue.setStroke()
                 ring.stroke()
             }
-            // 粗細示意
-            let dot = min(r * 1.2, max(3, preset.width * 0.6))
-            UIColor.white.withAlphaComponent(0.85).setFill()
-            UIBezierPath(ovalIn: CGRect(x: c.x - dot / 2, y: c.y - dot / 2, width: dot, height: dot)).fill()
         }
     }
 

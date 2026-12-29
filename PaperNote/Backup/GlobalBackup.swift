@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// 不屬於任何筆記本、存在這台 iPad 上的東西：貼紙、貼圖（釘在畫面上的截圖）、元件庫的自訂電路與分類、
-/// 筆刷預設、喜歡的顏色、各筆型的粗細。備份成 PaperNoteBackup/global.zip。
+/// 筆刷預設、喜歡的顏色、各筆型的粗細、共用的粗細和虛線。備份成 PaperNoteBackup/global.zip。
 /// 還原是合併：貼紙、貼圖、自訂電路照 ID 補上這台沒有的；筆刷、顏色、粗細只有這台沒設定過才用雲端的
 struct GlobalBackup {
     static let fileName = "global.zip"
@@ -30,6 +30,7 @@ struct GlobalBackup {
     /// 這台沒設定過才用雲端的
     private static func isPreference(_ key: String) -> Bool {
         key == "brushPresets.v1" || key == "favoriteColors" || key.hasPrefix("brushPresets.current.") || key.hasPrefix("styleWidths.")
+            || key == BrushStore.lineKey
     }
 
     private static func isBackedUp(_ key: String) -> Bool {

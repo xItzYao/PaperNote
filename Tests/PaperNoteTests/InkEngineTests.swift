@@ -528,12 +528,9 @@ final class InkEngineFlowTests: XCTestCase {
 
     /// 回報的問題：細線寫的時候正常，筆離開後突然變粗，過一下才變回來（寫的時候的筆跡和頁面上的筆跡疊在一起）
     func testThinStrokeKeepsItsLookAfterLift() {
-        let saved = BrushStore.shared.current
-        var p = saved
-        p.style = .monoline
-        p.width = 0.4
-        BrushStore.shared.update(p)
-        defer { BrushStore.shared.update(saved) }
+        let saved = SavedPen()
+        defer { saved.restore() }
+        saved.useBallpoint(width: 0.4)
 
         let a = docPoint(100, 300), b = docPoint(400, 340)
         editor.inkBegan(.init(point: a, force: 0.5))
@@ -720,15 +717,12 @@ final class InkEngineFlowTests: XCTestCase {
 
     /// 自製筆刷也可以畫虛線：放開後切成一段一段，一次上一步全部拿掉
     func testDashedCustomPen() {
-        let saved = BrushStore.shared.current
-        var p = saved
-        p.style = .monoline
-        p.width = 2
-        p.dashed = true
-        p.dashLength = 10
-        p.gapLength = 5
-        BrushStore.shared.update(p)
-        defer { BrushStore.shared.update(saved) }
+        let saved = SavedPen()
+        defer { saved.restore() }
+        saved.useBallpoint(width: 2)
+        BrushStore.shared.line.dashed = true
+        BrushStore.shared.line.dashLength = 10
+        BrushStore.shared.line.gapLength = 5
 
         write(from: docPoint(100, 200), to: docPoint(400, 200))
         let ink = editor.pages[0].ink
@@ -739,8 +733,7 @@ final class InkEngineFlowTests: XCTestCase {
         editor.undoTapped()
         XCTAssertTrue(editor.pages[0].ink.isEmpty, "一次上一步拿掉整條虛線")
 
-        p.dashed = false
-        BrushStore.shared.update(p)
+        BrushStore.shared.line.dashed = false
         write(from: docPoint(100, 300), to: docPoint(400, 300))
         XCTAssertEqual(editor.pages[0].ink.count, 1, "實線還是一筆")
     }
