@@ -74,7 +74,7 @@ final class NarrowWindowToolbarTests: XCTestCase {
             let found = (topFound.map { "第一列：\($0)" } + subFound).map { "\(Int(w))pt \($0)" }
             print("NARROW \(Int(w))pt problems=\(found.count)")
             all += found
-            save(compose(shots, width: w), name: "toolbar-\(Int(w)).png")
+            TestShots.save(compose(shots, width: w), name: "toolbar-\(Int(w)).png")
         }
         for line in all.prefix(60) { print("NARROW \(line)") }
         XCTAssertTrue(all.isEmpty, "視窗變窄時工具列有 \(all.count) 個問題，例如：\n" + all.prefix(12).joined(separator: "\n"))
@@ -202,13 +202,5 @@ final class NarrowWindowToolbarTests: XCTestCase {
                 y += img.size.height
             }
         }
-    }
-
-    private func save(_ image: UIImage, name: String) {
-        guard let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"],
-              let data = image.pngData() else { return }
-        let dir = URL(fileURLWithPath: home).appendingPathComponent("toolbar-shots")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? data.write(to: dir.appendingPathComponent(name))
     }
 }

@@ -13,6 +13,16 @@ enum TestWindow {
     }
 }
 
+/// 在模擬器上跑時，截圖存到電腦的 ~/toolbar-shots（CI 上傳成 artifact），改了畫面可以用看的檢查
+enum TestShots {
+    static func save(_ image: UIImage, name: String) {
+        guard let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"], let data = image.pngData() else { return }
+        let dir = URL(fileURLWithPath: home).appendingPathComponent("toolbar-shots")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: dir.appendingPathComponent(name))
+    }
+}
+
 /// 目前的筆、共用的粗細和虛線。筆刷存在 App 裡（別的測試、UI 測試也用同一份）：測試改了之後 restore()
 struct SavedPen {
     private static let widthsKey = "styleWidths.monoline"

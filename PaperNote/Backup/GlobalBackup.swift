@@ -1,17 +1,17 @@
 import Foundation
 import CryptoKit
 
-/// 不屬於任何筆記本、存在這台 iPad 上的東西：貼紙、貼圖（釘在畫面上的截圖）、元件庫的自訂電路與分類、
+/// 不屬於任何筆記本、存在這台 iPad 上的東西：貼紙、貼圖（釘在畫面上的截圖）、自己的紙張、元件庫的自訂電路與分類、
 /// 筆刷預設、喜歡的顏色、各筆型的粗細、共用的粗細和虛線。備份成 PaperNoteBackup/global.zip。
-/// 還原是合併：貼紙、貼圖、自訂電路照 ID 補上這台沒有的；筆刷、顏色、粗細只有這台沒設定過才用雲端的
+/// 還原是合併：貼紙、貼圖、紙張、自訂電路照 ID 補上這台沒有的；筆刷、顏色、粗細只有這台沒設定過才用雲端的
 struct GlobalBackup {
     static let fileName = "global.zip"
-    private static let folders = ["Stickers", "Pins"]
+    private static let folders = ["Stickers", "Pins", PaperStore.folderName]
     private static let defaultsFolder = "Defaults"
     private static let circuitsKey = "customCircuits"
     private static let circuitCategoriesKey = "customCircuitCategories"
 
-    /// Application Support（裡面有 Stickers/、Pins/）
+    /// Application Support（裡面有 Stickers/、Pins/、Papers/）
     let support: URL
     let defaults: UserDefaults
     /// 合併之後讓 App 裡的資料重新讀
@@ -23,6 +23,7 @@ struct GlobalBackup {
         afterMerge: {
             StickerStore.shared.reload()
             PinStore.shared.reload()
+            PaperStore.shared.reload()
             CustomCircuitStore.shared.reload()
             BrushStore.shared.reload()
         })
@@ -79,6 +80,7 @@ struct GlobalBackup {
     func merge(from dir: URL) throws {
         try mergeStickers(from: dir.appendingPathComponent("Stickers", isDirectory: true))
         try mergePins(from: dir.appendingPathComponent("Pins", isDirectory: true))
+        try mergePapers(from: dir.appendingPathComponent(PaperStore.folderName, isDirectory: true))
         mergeDefaults(from: dir.appendingPathComponent(Self.defaultsFolder, isDirectory: true))
         afterMerge?()
     }
@@ -132,6 +134,22 @@ struct GlobalBackup {
             if try copyIfMissing(pin.file, from: src, to: dst) { pins.append(pin) }
         }
         try JSONEncoder().encode(pins).write(to: indexURL, options: .atomic)
+    }
+
+    private func mergePapers(from src: URL) throws {
+        guard let data = try? Data(contentsOf: src.appendingPathComponent(PaperStore.indexName)),
+              let cloud = try? JSONDecoder().decode([CustomPaper].self, from: data) else { return }
+        let dst = support.appendingPathComponent(PaperStore.folderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        let indexURL = dst.appendingPathComponent(PaperStore.indexName)
+        var papers = (try? JSONDecoder().decode([CustomPaper].self, from: Data(contentsOf: indexURL))) ?? []
+        for paper in cloud where !papers.contains(where: { $0.id == paper.id }) {
+            guard try copyIfMissing(paper.fileName, from: src, to: dst) else { continue }
+            // 畫出來的模板：可以再編輯的內容（匯入的 PDF 沒有）
+            _ = try copyIfMissing(paper.id.uuidString, from: src, to: dst)
+            papers.append(paper)
+        }
+        try JSONEncoder().encode(papers).write(to: indexURL, options: .atomic)
     }
 
     private func mergeDefaults(from src: URL) {

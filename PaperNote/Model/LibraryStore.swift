@@ -394,12 +394,36 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func createNotebook(title: String, folder: UUID?, paper: PaperStyle, landscape: Bool, size paperSize: PaperSize = .a4,
                         coverHex: String? = nil) -> NotebookMeta {
+        let size = PaperSize.oriented(paperSize.size, landscape: landscape)
+        return createNotebook(title: title, folder: folder, coverHex: coverHex) { _ in
+            .paper(width: size.width, height: size.height, style: paper)
+        }
+    }
+
+    /// 選紙張的小視窗選好的紙張。自己的紙張（見 PaperStore）照它自己的大小
+    @discardableResult
+    func createNotebook(title: String, folder: UUID?, paper: PaperChoice, landscape: Bool, size: PaperSize) -> NotebookMeta {
+        switch paper {
+        case let .builtIn(style):
+            return createNotebook(title: title, folder: folder, paper: style, landscape: landscape, size: size)
+        case let .custom(id):
+            guard let p = PaperStore.shared.paper(id) else {
+                return createNotebook(title: title, folder: folder, paper: PaperStyle.blank, landscape: landscape, size: size)
+            }
+            return createNotebook(title: title, folder: folder, coverHex: nil) { dir in
+                // 放不進去（例如空間不夠）：先用同樣大小的空白紙
+                (try? PaperStore.shared.install(p, inNotebook: dir)) ?? .paper(width: p.width, height: p.height, style: .blank)
+            }
+        }
+    }
+
+    /// background：第一頁的背景（參數是新筆記本的資料夾）
+    private func createNotebook(title: String, folder: UUID?, coverHex: String?, background: (URL) -> PageBackground) -> NotebookMeta {
         var meta = NotebookMeta(title: title.isEmpty ? L("未命名筆記本") : title, folderId: folder,
                                 coverHex: coverHex ?? Palette.covers.randomElement()!)
         let dir = notebookURL(meta.id)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let size = PaperSize.oriented(paperSize.size, landscape: landscape)
-        let doc = NotebookDocument(pages: [Page(background: .paper(width: size.width, height: size.height, style: paper))])
+        let doc = NotebookDocument(pages: [Page(background: background(dir))])
         try? NotebookSession.writeDocument(doc, to: dir)
         meta.pageCount = 1
         index.notebooks.append(meta)

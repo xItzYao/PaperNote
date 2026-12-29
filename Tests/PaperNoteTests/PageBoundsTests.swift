@@ -118,7 +118,7 @@ final class PageBoundsTests: XCTestCase {
         let host = try XCTUnwrap(picker, "放開要跳出選紙張的小視窗")
         XCTAssertEqual(host.modalPresentationStyle, .overFullScreen, "小視窗疊在頁面上，旁邊看得到頁面")
         // 預設是最後一頁的紙張和方向
-        XCTAssertEqual(host.rootView.style, .grid)
+        XCTAssertEqual(host.rootView.choice, .builtIn(.grid))
         XCTAssertFalse(host.rootView.landscape)
         // 點旁邊取消：不會加頁
         let n = editor.pages.count
@@ -144,7 +144,7 @@ final class PageBoundsTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         let host = try XCTUnwrap(picker)
         let n = editor.pages.count
-        host.rootView.onConfirm("", .dotted, true, .a4)
+        host.rootView.onConfirm("", .builtIn(.dotted), true, .a4)
         waitForPickerToClose()
         XCTAssertEqual(editor.pages.count, n + 1)
         XCTAssertEqual(editor.pages.last?.background, .paper(width: 842, height: 595, style: .dotted), "橫式＝寬邊在上")

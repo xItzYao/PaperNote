@@ -179,6 +179,8 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
     let session: NotebookSession
     let initialPageID: UUID?
     let onClose: () -> Void
+    /// 編輯紙張模板（見 PaperTemplateEditor）：只有一頁，頁面、我的最愛、匯出的按鈕都不用。顯示之前設定
+    var editsPaperTemplate = false
     let settings = EditorSettings.shared
 
     let canvas = EditorCanvasView()

@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import PDFKit
 import CryptoKit
 @testable import PaperNote
 
@@ -1307,6 +1308,37 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(file?.md5Checksum, "abc")
         let query = try XCTUnwrap(RecordingProtocol.requests.first?.url?.query)
         XCTAssertTrue(query.contains("md5Checksum"))
+    }
+
+    // MARK: 自己的紙張
+
+    /// 自己的紙張（匯入的 PDF、畫出來的模板）跟著 global.zip 備份；另一台還原回來，模板還可以再編輯，這台已經有的不重複
+    func testCustomPapersAreBackedUpAndRestored() async throws {
+        let a = try device()
+        let papersOf = { (d: Device) in PaperStore(directory: d.global.support.appendingPathComponent(PaperStore.folderName, isDirectory: true)) }
+        let onA = papersOf(a)
+        let one = PDFDocument()
+        let page = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 400)).pdfData { $0.beginPage() }
+        one.insert(try XCTUnwrap(PDFDocument(data: page)?.page(at: 0)), at: 0)
+        let imported = try onA.add(one, page: 0, title: "康乃爾")
+        let draft = try onA.draft(of: .builtIn(.dotted), size: PaperSize.a4.size)
+        draft.session.document.pages[0].ink = [InkStroke(colorHex: "#000000FF", points: [InkPoint(.zero, width: 2), InkPoint(CGPoint(x: 50, y: 50), width: 2)])]
+        let drawn = try XCTUnwrap(onA.save(draft))
+        _ = try await a.backup.syncWithRetry()
+        XCTAssertTrue(drive.uploads.contains(GlobalBackup.fileName))
+
+        let b = try device()
+        let mine = try papersOf(b).add(one, page: 0, title: "這台的")
+        _ = try await b.backup.restore()
+        _ = try await b.backup.restore()
+        let onB = papersOf(b)
+        XCTAssertEqual(onB.papers, [mine, imported, drawn], "這台的在前面，雲端的接在後面，還原兩次也不重複")
+        XCTAssertNotNil(onB.preview(imported))
+        let again = try onB.draft(of: .custom(drawn.id), size: .zero)
+        defer { again.discard() }
+        XCTAssertEqual(again.session.pages[0].ink.count, 1, "模板還可以再編輯")
+        XCTAssertEqual(again.session.pages[0].background, .paper(width: 595, height: 842, style: .dotted))
+        XCTAssertTrue(drive.violations.isEmpty, "\(drive.violations)")
     }
 
     // MARK: 永久刪除的確認

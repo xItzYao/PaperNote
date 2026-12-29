@@ -192,6 +192,11 @@ extension NotebookViewController {
         subBarStack.spacing = 8
         subBarStack.alignment = .center
         subBarStack.translatesAutoresizingMaskIntoConstraints = false
+        // 開關畫出來比排版的範圍寬一點：捲動區兩邊各多 2pt、內容縮回來，不會被切掉，按鈕的位置也不變
+        let bleed: CGFloat = 2
+        subBarStack.isLayoutMarginsRelativeArrangement = true
+        subBarStack.insetsLayoutMarginsFromSafeArea = false
+        subBarStack.layoutMargins = UIEdgeInsets(top: 0, left: bleed, bottom: 0, right: bleed)
         subBarScroll.translatesAutoresizingMaskIntoConstraints = false
         subBarScroll.showsHorizontalScrollIndicator = false
         subBarScroll.scrollsToTop = false
@@ -231,8 +236,8 @@ extension NotebookViewController {
             centered,
             hugRow,
             fitRow,
-            subBarScroll.leadingAnchor.constraint(greaterThanOrEqualTo: subBar.leadingAnchor, constant: 12),
-            subBarScroll.trailingAnchor.constraint(lessThanOrEqualTo: pageLabel.leadingAnchor, constant: -12),
+            subBarScroll.leadingAnchor.constraint(greaterThanOrEqualTo: subBar.leadingAnchor, constant: 12 - bleed),
+            subBarScroll.trailingAnchor.constraint(lessThanOrEqualTo: pageLabel.leadingAnchor, constant: bleed - 12),
         ])
     }
 
@@ -330,6 +335,12 @@ extension NotebookViewController {
     func adaptTopBar() {
         let width = topBar.bounds.width
         guard width > 0, let right = topRightStack, let star = favoriteButton else { return }
+        if editsPaperTemplate {
+            for v in secondaryTopButtons + [star] { v.isHidden = true }
+            notebookTitleLabel?.isHidden = true
+            pageLabel.isHidden = true
+            return
+        }
         func natural(_ views: [UIView], spacing: CGFloat) -> CGFloat {
             views.reduce(0) { $0 + $1.intrinsicContentSize.width } + spacing * CGFloat(max(views.count - 1, 0))
         }

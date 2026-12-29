@@ -685,5 +685,18 @@
  "點筆記本旁邊的星星，就會加到這裡。": "Tap the star next to a notebook to add it here.",
  "點頁面貼上這張貼紙": "Tap the page to place this sticker",
  "齊納": "Zener",
- "（沒有標題）": "(Untitled)"
+ "（沒有標題）": "(Untitled)",
+ "紙張": "Paper",
+ "匯入 PDF": "Import PDF",
+ "編輯紙張 %@": "Edit paper %@",
+ "編輯紙張「%@」": "Edit Paper “%@”",
+ "我的紙張 %@": "My Paper %@",
+ "選一頁當紙張": "Choose a Page",
+ "刪除這張紙？": "Delete This Paper?",
+ "「%@」會從紙張清單拿掉，已經用這張紙的頁面不受影響。": "“%@” will be removed from your papers. Pages that already use it stay as they are.",
+ "無法使用這張紙": "Can't Use This Paper",
+ "沒有存成功": "Couldn't Save",
+ "不儲存這次的修改？": "Discard Your Changes?",
+ "繼續編輯": "Keep Editing",
+ "不儲存": "Discard"
 }

@@ -39,9 +39,14 @@ final class NotebookSession {
     var title: String { LibraryStore.shared.notebook(id)?.title ?? L("筆記本") }
     var pages: [Page] { document.pages }
 
-    init(id: UUID) throws {
+    convenience init(id: UUID) throws {
+        try self.init(id: id, directory: LibraryStore.shared.notebookURL(id))
+    }
+
+    /// directory：內容放在哪裡（編輯紙張模板時不在資料庫裡，見 PaperStore）
+    init(id: UUID, directory: URL) throws {
         self.id = id
-        directory = LibraryStore.shared.notebookURL(id)
+        self.directory = directory
         // 剛關掉的那一本可能還在背景寫：等寫完再讀，不然讀到的是舊的，之後存檔會把剛寫的蓋掉
         Self.finishPendingWrites(in: directory)
         let data = try Data(contentsOf: Self.documentURL(in: directory))
@@ -160,10 +165,15 @@ final class NotebookSession {
             return CGSize(width: w, height: h)
         case .pdf:
             guard let p = pdfPage(for: page) else { return CGSize(width: 595, height: 842) }
-            let box = p.bounds(for: .cropBox)
-            let rot = ((p.rotation % 360) + 360) % 360
-            return (rot == 90 || rot == 270) ? CGSize(width: box.height, height: box.width) : box.size
+            return Self.displaySize(of: p)
         }
+    }
+
+    /// PDF 頁面看起來的大小（已處理旋轉）
+    static func displaySize(of p: PDFPage) -> CGSize {
+        let box = p.bounds(for: .cropBox)
+        let rot = ((p.rotation % 360) + 360) % 360
+        return (rot == 90 || rot == 270) ? CGSize(width: box.height, height: box.width) : box.size
     }
 
     /// 含擴展空白的整頁尺寸
