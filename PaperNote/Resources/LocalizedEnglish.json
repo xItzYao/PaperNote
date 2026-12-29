@@ -700,5 +700,9 @@
  "iCloud 儲存空間不足，有些備份還沒上傳。清出空間後會自動繼續。": "Your iCloud storage is full, so some backups haven't been uploaded. Uploading continues once there is space.",
  "備份先放進這台 iPad 的 iCloud 雲碟，再由系統在背景上傳。在「檔案」App 的「iCloud 雲碟 → PaperNote」看得到。": "Backups go into iCloud Drive on this iPad first, and the system uploads them in the background. You can see them in the Files app under iCloud Drive → PaperNote.",
  "此操作將會把本機檔案永久刪除，且無法復原；雲端檔案會移到雲端硬碟的垃圾桶": "This permanently deletes the files on this iPad and can't be undone. The cloud copy moves to your cloud drive's trash.",
+ "有新版本": "Update Available",
+ "PaperNote %@ 已經在 App Store 上架。": "PaperNote %@ is now on the App Store.",
+ "稍後": "Later",
+ "前往更新": "Update",
  "iCloud 雲碟還沒同步好。請確認網路，等一下再試。": "iCloud Drive hasn't finished syncing yet. Check your connection and try again in a moment."
 }

@@ -64,7 +64,10 @@ struct RootView: View {
             guard !Self.launched else { return }
             Self.launched = true
             BackupCenter.shared.start()
-            if !ReviewPrompt.isTestRun, ReviewPrompt.recordLaunch() {
+            let askForReview = !ReviewPrompt.isTestRun && ReviewPrompt.recordLaunch()
+            // 兩個視窗不要一起跳出來
+            UpdateReminder.start(now: !askForReview)
+            if askForReview {
                 // 等資料庫畫面出來一下再問
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(2))
