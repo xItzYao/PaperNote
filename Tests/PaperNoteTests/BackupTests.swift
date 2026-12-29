@@ -9,7 +9,7 @@ import CryptoKit
 /// 動到 App 不該動的東西就記在 violations。
 /// 在主執行緒上跑：還原會同時下載好幾本，資料不會互相踩到
 @MainActor
-private final class FakeDrive: DriveAPI {
+final class FakeDrive: CloudStorage {
     final class Item {
         let id: String
         var name: String
@@ -83,14 +83,14 @@ private final class FakeDrive: DriveAPI {
         visible(in: parent).first { $0.isFolder && $0.name == name }?.id
     }
 
-    func findFile(named name: String, in parent: String) async throws -> DriveFile? {
+    func findFile(named name: String, in parent: String) async throws -> CloudFile? {
         lookups.append(name)
-        return visible(in: parent).first { !$0.isFolder && $0.name == name }.map(driveFile)
+        return visible(in: parent).first { !$0.isFolder && $0.name == name }.map(cloudFile)
     }
 
-    private func driveFile(_ item: Item) -> DriveFile {
-        DriveFile(id: item.id, name: item.name, mimeType: item.isFolder ? DriveClient.folderMime : "application/octet-stream",
-                  md5Checksum: item.isFolder ? nil : Insecure.MD5.hash(data: item.data).map { String(format: "%02x", $0) }.joined())
+    private func cloudFile(_ item: Item) -> CloudFile {
+        CloudFile(id: item.id, name: item.name, isFolder: item.isFolder,
+                  md5: item.isFolder ? nil : Insecure.MD5.hash(data: item.data).map { String(format: "%02x", $0) }.joined())
     }
 
     func createFolder(named name: String, in parent: String) async throws -> String {
@@ -100,9 +100,9 @@ private final class FakeDrive: DriveAPI {
         return id
     }
 
-    func children(of folder: String) async throws -> [DriveFile] {
+    func children(of folder: String) async throws -> [CloudFile] {
         listings.append(items[folder]?.name ?? folder)
-        return visible(in: folder).map(driveFile)
+        return visible(in: folder).map(cloudFile)
     }
 
     func upload(_ fileURL: URL, name: String, parent: String, existingID: String?) async throws -> String {
@@ -115,7 +115,7 @@ private final class FakeDrive: DriveAPI {
         activeUploads -= 1
         next += 1
         if let existingID {
-            guard let item = items[existingID] else { throw BackupError.http(404, "") }
+            guard let item = items[existingID] else { throw BackupError.missing }
             if !item.appCreated { violations.append("覆蓋了使用者的 \(item.name)") }
             item.data = data
             item.modified = next
@@ -127,7 +127,7 @@ private final class FakeDrive: DriveAPI {
     }
 
     func download(_ fileID: String, to destination: URL) async throws {
-        guard let item = items[fileID] else { throw BackupError.http(404, "") }
+        guard let item = items[fileID] else { throw BackupError.missing }
         if !item.appCreated { violations.append("讀了使用者的 \(item.name)") }
         downloads.append(item.name)
         // 下載要花一點時間：讓同時進行的其他下載有機會開始
@@ -139,7 +139,7 @@ private final class FakeDrive: DriveAPI {
         try item.data.write(to: destination)
     }
 
-    func trashFile(_ file: DriveFile) async throws {
+    func trashFile(_ file: CloudFile) async throws {
         guard let item = items[file.id] else { return }
         if item.isFolder { violations.append("刪了資料夾 \(item.name)") }
         if !item.appCreated { violations.append("刪了使用者的 \(item.name)") }
@@ -148,7 +148,7 @@ private final class FakeDrive: DriveAPI {
     }
 
     /// 只有 PaperNoteBackup/Notebooks/<筆記本> 這一層可以整個移
-    func trashFolder(_ folder: DriveFile) async throws {
+    func trashFolder(_ folder: CloudFile) async throws {
         guard let item = items[folder.id] else { return }
         let notebooks = self.folder(path: [BackupManager.rootFolderName, "Notebooks"])
         if !item.isFolder || !item.appCreated || item.parent != notebooks?.id {
@@ -205,9 +205,32 @@ private final class FakeDrive: DriveAPI {
     }
 }
 
+/// 測試用的一家雲端
+final class TestCloud: CloudService {
+    let id: String
+    let name: String
+    let storage: CloudStorage
+    var isConnected: Bool
+    var note: String? { nil }
+
+    init(_ storage: CloudStorage, id: String = "test", name: String = "測試雲端", isConnected: Bool = true) {
+        self.storage = storage
+        self.id = id
+        self.name = name
+        self.isConnected = isConnected
+    }
+
+    @MainActor func connect() async throws -> Bool {
+        isConnected = true
+        return true
+    }
+
+    func disconnect() { isConnected = false }
+}
+
 /// 一台 iPad：自己的資料庫和備份紀錄
 @MainActor
-private final class Device {
+final class Device {
     let dir: URL
     let store: LibraryStore
     /// 這台的貼紙、元件庫、筆刷設定（不碰測試機真的資料）
@@ -215,14 +238,14 @@ private final class Device {
     private let suite: String
     let backup: BackupManager
 
-    init(drive: DriveAPI) throws {
+    init(drive: CloudStorage) throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("BackupTests-\(UUID().uuidString)", isDirectory: true)
         let docs = dir.appendingPathComponent("Documents", isDirectory: true)
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         store = LibraryStore(documentsURL: docs)
         suite = "BackupTests-\(UUID().uuidString)"
         global = GlobalBackup(support: dir.appendingPathComponent("Support", isDirectory: true), defaults: UserDefaults(suiteName: suite)!)
-        backup = BackupManager(drive: drive, library: store, global: global, stateURL: dir.appendingPathComponent("state.json"))
+        backup = BackupManager(cloud: TestCloud(drive), library: store, global: global, stateURL: dir.appendingPathComponent("state.json"))
     }
 
     var defaults: UserDefaults { global.defaults }
@@ -392,6 +415,24 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(drive.violations, [])
     }
 
+    /// 重裝或換 iPad 後一連結就會自動備份。這台只改過一個顏色，不能拿它蓋掉雲端的貼紙、元件庫
+    func testFreshIPadDoesNotOverwriteTheStickersInTheCloud() async throws {
+        let a = try device()
+        try makeGlobalData(on: a)
+        _ = try await a.backup.syncWithRetry()
+
+        let b = try device()
+        b.defaults.set(["#ABCDEFFF"], forKey: "favoriteColors")
+        _ = try await b.backup.syncWithRetry()
+
+        let c = try device()
+        _ = try await c.backup.restore()
+        XCTAssertEqual(StickerStore(directory: c.stickersURL).categories.map(\.name), ["電路符號"])
+        XCTAssertEqual(try circuits(c).map(\.name), ["OTA"])
+        XCTAssertEqual(c.defaults.stringArray(forKey: "favoriteColors"), ["#ABCDEFFF"], "這台設定過的留著")
+        XCTAssertEqual(drive.violations, [])
+    }
+
     /// 沒變就不重傳；改了一個顏色就只傳 global.zip
     func testGlobalDataIsUploadedOnlyWhenItChanges() async throws {
         let a = try device()
@@ -473,7 +514,7 @@ final class BackupTests: XCTestCase {
         do {
             try await DriveClient(accessToken: { "token" }).download("gone", to: dest)
             XCTFail("找不到要回報")
-        } catch BackupError.http(404, _) {}
+        } catch BackupError.missing {}
     }
 
     /// 需求：一本筆記本在雲端就是一個 .papernote（PDF、圖片、筆跡、縮圖都在裡面），還原只下載這個檔案；
@@ -772,7 +813,7 @@ final class BackupTests: XCTestCase {
         let nb = notebook("等等刪", on: d)
         _ = try await d.backup.syncWithRetry()
         let failing = FailingDeleteDrive(drive)
-        let flaky = BackupManager(drive: failing, library: d.store, global: d.global, stateURL: d.dir.appendingPathComponent("state.json"))
+        let flaky = BackupManager(cloud: TestCloud(failing), library: d.store, global: d.global, stateURL: d.dir.appendingPathComponent("state.json"))
 
         d.store.deleteNotebook(nb.id)
         do {
@@ -782,7 +823,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(d.store.index.purgedNotebooks.map(\.id), [nb.id], "沒刪成要繼續記著")
         XCTAssertEqual(try status(nb.id), .deleted, "清單先傳，這時還原也不會帶回來")
 
-        let retry = BackupManager(drive: drive, library: d.store, global: d.global, stateURL: d.dir.appendingPathComponent("state.json"))
+        let retry = BackupManager(cloud: TestCloud(drive), library: d.store, global: d.global, stateURL: d.dir.appendingPathComponent("state.json"))
         _ = try await retry.syncWithRetry()
         XCTAssertNil(drive.papernote(nb.id))
         XCTAssertTrue(d.store.index.purgedNotebooks.isEmpty)
@@ -952,31 +993,27 @@ final class BackupTests: XCTestCase {
         }
         let client = DriveClient(accessToken: { "token" })
 
-        try await client.trashFile(DriveFile(id: "abc", name: "a.json", mimeType: "application/json"))
+        try await client.trashFile(CloudFile(id: "abc", name: "a.json", isFolder: false))
         XCTAssertEqual(RecordingProtocol.requests.map(\.httpMethod), ["PATCH"], "移到垃圾桶，不是真的刪除（DELETE）")
         XCTAssertEqual(RecordingProtocol.bodies.map { String(decoding: $0, as: UTF8.self) }, [#"{"trashed":true}"#])
         XCTAssertEqual(RecordingProtocol.requests.first?.url?.absoluteString, "https://www.googleapis.com/drive/v3/files/abc")
 
         RecordingProtocol.reset()
         RecordingProtocol.statusCode = 404
-        try await client.trashFile(DriveFile(id: "gone", name: "a.json", mimeType: "application/json"))
+        try await client.trashFile(CloudFile(id: "gone", name: "a.json", isFolder: false))
 
         RecordingProtocol.reset()
-        for mime in [DriveClient.folderMime, nil] {
-            do {
-                try await client.trashFile(DriveFile(id: "folder", name: "Notebooks", mimeType: mime))
-                XCTFail("資料夾或不確定種類的不能當檔案丟")
-            } catch {}
-        }
-        for mime in ["application/json", nil] {
-            do {
-                try await client.trashFolder(DriveFile(id: "file", name: "a.json", mimeType: mime))
-                XCTFail("檔案或不確定種類的不能當資料夾丟")
-            } catch {}
-        }
+        do {
+            try await client.trashFile(CloudFile(id: "folder", name: "Notebooks", isFolder: true))
+            XCTFail("資料夾不能當檔案丟")
+        } catch {}
+        do {
+            try await client.trashFolder(CloudFile(id: "file", name: "a.json", isFolder: false))
+            XCTFail("檔案不能當資料夾丟")
+        } catch {}
         XCTAssertTrue(RecordingProtocol.requests.isEmpty, "連請求都不會送出去")
 
-        try await client.trashFolder(DriveFile(id: "nb", name: "notebook", mimeType: DriveClient.folderMime))
+        try await client.trashFolder(CloudFile(id: "nb", name: "notebook", isFolder: true))
         XCTAssertEqual(RecordingProtocol.requests.map(\.httpMethod), ["PATCH"], "移到垃圾桶，不是真的刪除（DELETE）")
         XCTAssertEqual(RecordingProtocol.bodies.map { String(decoding: $0, as: UTF8.self) }, [#"{"trashed":true}"#])
         XCTAssertEqual(RecordingProtocol.requests.first?.url?.absoluteString, "https://www.googleapis.com/drive/v3/files/nb")
@@ -1016,7 +1053,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(relaunched.index.notebooks.map(\.title), [titles[done]])
 
         // 網路恢復後再還原：剩下的回到原本的資料夾
-        let again = BackupManager(drive: drive, library: b.store, global: b.global, stateURL: b.dir.appendingPathComponent("state-again.json"))
+        let again = BackupManager(cloud: TestCloud(drive), library: b.store, global: b.global, stateURL: b.dir.appendingPathComponent("state-again.json"))
         let result = try await again.restore()
         XCTAssertEqual(result, RestoreResult(notebooks: 1, trashed: 0))
         XCTAssertEqual(Set(b.store.notebooks(in: folder.id).map(\.title)), ["第一本", "第二本"])
@@ -1061,7 +1098,7 @@ final class BackupTests: XCTestCase {
         let nb = notebook("刪到一半", on: a)
         _ = try await a.backup.syncWithRetry()
         a.store.deleteNotebook(nb.id)
-        let flaky = BackupManager(drive: FailingDeleteDrive(drive), library: a.store, global: a.global, stateURL: a.dir.appendingPathComponent("state.json"))
+        let flaky = BackupManager(cloud: TestCloud(FailingDeleteDrive(drive)), library: a.store, global: a.global, stateURL: a.dir.appendingPathComponent("state.json"))
         do { _ = try await flaky.syncWithRetry() } catch {}
         XCTAssertNotNil(drive.papernote(nb.id))
 
@@ -1136,7 +1173,7 @@ final class BackupTests: XCTestCase {
         try JSONEncoder.app.encode(index).write(to: lib)
         _ = try await drive.upload(lib, name: "library.json", parent: root.id, existingID: nil)
         let manifest = try await fileID(BackupManifest.fileName, in: root.id)
-        try await drive.trashFile(DriveFile(id: manifest, name: BackupManifest.fileName, mimeType: "application/json"))
+        try await drive.trashFile(CloudFile(id: manifest, name: BackupManifest.fileName, isFolder: false))
 
         let b = try device()
         let result = try await b.backup.restore()
@@ -1177,8 +1214,8 @@ final class BackupTests: XCTestCase {
 
     // MARK: 回報的問題：看起來每次都全部重傳
 
-    private func relaunched(_ d: Device, drive api: DriveAPI? = nil) -> BackupManager {
-        BackupManager(drive: api ?? drive, library: d.store, global: d.global, stateURL: d.dir.appendingPathComponent("state.json"))
+    private func relaunched(_ d: Device, drive storage: CloudStorage? = nil) -> BackupManager {
+        BackupManager(cloud: TestCloud(storage ?? drive), library: d.store, global: d.global, stateURL: d.dir.appendingPathComponent("state.json"))
     }
 
     private func resetCounters() {
@@ -1305,9 +1342,25 @@ final class BackupTests: XCTestCase {
 
         let file = try await DriveClient(accessToken: { "token" }).findFile(named: "a", in: "root")
 
-        XCTAssertEqual(file?.md5Checksum, "abc")
+        XCTAssertEqual(file?.md5, "abc")
         let query = try XCTUnwrap(RecordingProtocol.requests.first?.url?.query)
         XCTAssertTrue(query.contains("md5Checksum"))
+    }
+
+    /// 之後可能會移到垃圾桶：Drive 沒說是檔案還是資料夾的，不能用猜的
+    func testClientSkipsItemsOfUnknownKind() async throws {
+        URLProtocol.registerClass(RecordingProtocol.self)
+        defer {
+            URLProtocol.unregisterClass(RecordingProtocol.self)
+            RecordingProtocol.reset()
+        }
+        RecordingProtocol.statusCode = 200
+        RecordingProtocol.body = Data((#"{"files":[{"id":"1","name":"不知道"},{"id":"2","name":"檔案","mimeType":"text/plain"},"#
+            + #"{"id":"3","name":"資料夾","mimeType":"application/vnd.google-apps.folder"}]}"#).utf8)
+
+        let found = try await DriveClient(accessToken: { "token" }).children(of: "root")
+
+        XCTAssertEqual(found, [CloudFile(id: "2", name: "檔案", isFolder: false), CloudFile(id: "3", name: "資料夾", isFolder: true)])
     }
 
     // MARK: 自己的紙張
@@ -1345,7 +1398,7 @@ final class BackupTests: XCTestCase {
 
     func testPermanentDeleteConfirmationText() {
         XCTAssertEqual(PermanentDeleteText.title("期中筆記"), "確認刪除期中筆記?")
-        XCTAssertEqual(PermanentDeleteText.message, "此操作將會把本機檔案永久刪除，且無法復原；雲端檔案會移到 Google Drive 的垃圾桶")
+        XCTAssertEqual(PermanentDeleteText.message, "此操作將會把本機檔案永久刪除，且無法復原；雲端檔案會移到雲端硬碟的垃圾桶")
     }
 
     // MARK: 格式
@@ -1400,7 +1453,7 @@ final class BackupTests: XCTestCase {
 
 /// 刪除時會失敗的 Drive（例如網路斷了）；也可以在讀某個資料夾或下載某個檔案時斷線
 @MainActor
-private final class FailingDeleteDrive: DriveAPI {
+private final class FailingDeleteDrive: CloudStorage {
     private let base: FakeDrive
     private var uploadsLeft: Int
     private let failingID: String?
@@ -1412,9 +1465,9 @@ private final class FailingDeleteDrive: DriveAPI {
     }
 
     func findFolder(named name: String, in parent: String) async throws -> String? { try await base.findFolder(named: name, in: parent) }
-    func findFile(named name: String, in parent: String) async throws -> DriveFile? { try await base.findFile(named: name, in: parent) }
+    func findFile(named name: String, in parent: String) async throws -> CloudFile? { try await base.findFile(named: name, in: parent) }
     func createFolder(named name: String, in parent: String) async throws -> String { try await base.createFolder(named: name, in: parent) }
-    func children(of folder: String) async throws -> [DriveFile] {
+    func children(of folder: String) async throws -> [CloudFile] {
         if folder == failingID { throw BackupError.http(500, "斷線") }
         return try await base.children(of: folder)
     }
@@ -1427,8 +1480,8 @@ private final class FailingDeleteDrive: DriveAPI {
         if fileID == failingID { throw BackupError.http(500, "斷線") }
         try await base.download(fileID, to: destination)
     }
-    func trashFile(_ file: DriveFile) async throws { throw BackupError.http(500, "斷線") }
-    func trashFolder(_ folder: DriveFile) async throws { throw BackupError.http(500, "斷線") }
+    func trashFile(_ file: CloudFile) async throws { throw BackupError.http(500, "斷線") }
+    func trashFolder(_ folder: CloudFile) async throws { throw BackupError.http(500, "斷線") }
 }
 
 /// 記下 DriveClient 真正送出去的請求

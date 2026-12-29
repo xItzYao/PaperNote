@@ -1,30 +1,7 @@
 import Foundation
 
-struct DriveFile: Decodable {
-    let id: String
-    let name: String
-    let mimeType: String?
-    /// 檔案內容的 MD5（資料夾沒有）
-    var md5Checksum: String? = nil
-
-    var isFolder: Bool { mimeType == DriveClient.folderMime }
-}
-
-/// 備份用到的 Google Drive 操作。不會真的刪除，只會移到 Google Drive 的垃圾桶：
-/// trashFile 只收檔案，trashFolder 只收資料夾（連同裡面全部）
-protocol DriveAPI {
-    func findFolder(named name: String, in parent: String) async throws -> String?
-    func findFile(named name: String, in parent: String) async throws -> DriveFile?
-    func createFolder(named name: String, in parent: String) async throws -> String
-    func children(of folder: String) async throws -> [DriveFile]
-    func upload(_ fileURL: URL, name: String, parent: String, existingID: String?) async throws -> String
-    func download(_ fileID: String, to destination: URL) async throws
-    func trashFile(_ file: DriveFile) async throws
-    func trashFolder(_ folder: DriveFile) async throws
-}
-
 /// Google Drive REST API v3（只用到 drive.file 權限）
-final class DriveClient: DriveAPI {
+final class DriveClient: CloudStorage {
     static let folderMime = "application/vnd.google-apps.folder"
     private let auth = GoogleAuth.shared
     private let accessToken: () async throws -> String
@@ -43,9 +20,13 @@ final class DriveClient: DriveAPI {
             return try await send(make, retry: false)
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw BackupError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+            throw Self.error(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
         return (data, http)
+    }
+
+    private static func error(_ code: Int, _ body: String) -> BackupError {
+        code == 404 ? .missing : .http(code, body)
     }
 
     private func request(_ url: URL, _ method: String, _ token: String) -> URLRequest {
@@ -59,9 +40,10 @@ final class DriveClient: DriveAPI {
         s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
     }
 
-    private func list(query: String) async throws -> [DriveFile] {
-        struct Page: Decodable { let files: [DriveFile]; let nextPageToken: String? }
-        var out: [DriveFile] = []
+    private func list(query: String) async throws -> [CloudFile] {
+        struct Item: Decodable { let id: String; let name: String; let mimeType: String?; let md5Checksum: String? }
+        struct Page: Decodable { let files: [Item]; let nextPageToken: String? }
+        var out: [CloudFile] = []
         var pageToken: String?
         repeat {
             var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
@@ -76,7 +58,10 @@ final class DriveClient: DriveAPI {
             let url = comps.url!
             let (data, _) = try await send { self.request(url, "GET", $0) }
             let page = try JSONDecoder().decode(Page.self, from: data)
-            out += page.files
+            // 不知道是檔案還是資料夾的跳過：之後可能會移到垃圾桶，不能猜
+            out += page.files.compactMap { f in
+                f.mimeType.map { CloudFile(id: f.id, name: f.name, isFolder: $0 == Self.folderMime, md5: f.md5Checksum) }
+            }
             pageToken = page.nextPageToken
         } while pageToken != nil
         return out
@@ -86,7 +71,7 @@ final class DriveClient: DriveAPI {
         try await list(query: "name = '\(escape(name))' and mimeType = '\(Self.folderMime)' and trashed = false and '\(parent)' in parents").first?.id
     }
 
-    func findFile(named name: String, in parent: String) async throws -> DriveFile? {
+    func findFile(named name: String, in parent: String) async throws -> CloudFile? {
         try await list(query: "name = '\(escape(name))' and mimeType != '\(Self.folderMime)' and trashed = false and '\(parent)' in parents").first
     }
 
@@ -105,7 +90,7 @@ final class DriveClient: DriveAPI {
         return id
     }
 
-    func children(of folder: String) async throws -> [DriveFile] {
+    func children(of folder: String) async throws -> [CloudFile] {
         try await list(query: "'\(folder)' in parents and trashed = false")
     }
 
@@ -140,7 +125,7 @@ final class DriveClient: DriveAPI {
         let code = (putResp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code),
               let id = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["id"] as? String else {
-            throw BackupError.http(code, String(data: data, encoding: .utf8) ?? "")
+            throw Self.error(code, String(data: data, encoding: .utf8) ?? "")
         }
         return id
     }
@@ -159,7 +144,7 @@ final class DriveClient: DriveAPI {
                 continue
             }
             guard (200..<300).contains(http.statusCode) else {
-                throw BackupError.http(http.statusCode, (try? String(contentsOf: tmp, encoding: .utf8)) ?? "")
+                throw Self.error(http.statusCode, (try? String(contentsOf: tmp, encoding: .utf8)) ?? "")
             }
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? fm.removeItem(at: destination)
@@ -170,14 +155,12 @@ final class DriveClient: DriveAPI {
     }
 
     /// 資料夾要走 trashFolder，不會誤丟整個資料夾
-    func trashFile(_ file: DriveFile) async throws {
-        guard let mime = file.mimeType, mime != Self.folderMime else {
-            throw BackupError.http(0, L("不是檔案"))
-        }
+    func trashFile(_ file: CloudFile) async throws {
+        guard !file.isFolder else { throw BackupError.http(0, L("不是檔案")) }
         try await moveToTrash(file.id)
     }
 
-    func trashFolder(_ folder: DriveFile) async throws {
+    func trashFolder(_ folder: CloudFile) async throws {
         guard folder.isFolder else { throw BackupError.http(0, L("不是資料夾")) }
         try await moveToTrash(folder.id)
     }
@@ -193,7 +176,26 @@ final class DriveClient: DriveAPI {
                 r.httpBody = body
                 return r
             }
-        } catch BackupError.http(404, _) {
+        } catch BackupError.missing {
         }
     }
+}
+
+/// 備份到 Google Drive：登入交給 GoogleAuth
+final class GoogleDrive: CloudService {
+    static let id = "google"
+
+    var id: String { Self.id }
+    let name = "Google Drive"
+    let storage: CloudStorage = DriveClient()
+    var isConnected: Bool { GoogleAuth.shared.isSignedIn }
+    var note: String? { nil }
+
+    /// 每次連結都可能換了 Google 帳號：之前的紀錄不沿用（雲端已經一樣的檔案比 MD5 就知道，不會重傳）
+    @MainActor func connect() async throws -> Bool {
+        try await withCheckedThrowingContinuation { done in GoogleAuth.shared.signIn { done.resume(with: $0) } }
+        return false
+    }
+
+    func disconnect() { GoogleAuth.shared.signOut() }
 }

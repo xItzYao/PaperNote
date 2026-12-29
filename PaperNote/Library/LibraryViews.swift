@@ -63,7 +63,7 @@ struct RootView: View {
             // 下面是 App 啟動時做一次的事（每個視窗出現時都會跑 onAppear）
             guard !Self.launched else { return }
             Self.launched = true
-            BackupManager.shared.start()
+            BackupCenter.shared.start()
             if !ReviewPrompt.isTestRun, ReviewPrompt.recordLaunch() {
                 // 等資料庫畫面出來一下再問
                 Task { @MainActor in
@@ -367,7 +367,7 @@ struct FolderView: View {
                 }
                 Menu {
                     Button { showTrash = true } label: { Label(L("垃圾桶"), systemImage: "trash") }
-                    Button { showBackup = true } label: { Label(L("雲端備份（Google Drive）"), systemImage: "icloud.and.arrow.up") }
+                    Button { showBackup = true } label: { Label(L("雲端備份"), systemImage: "icloud.and.arrow.up") }
                     Button { showAbout = true } label: { Label(L("關於我"), systemImage: "person.crop.circle") }
                     Picker(selection: Binding(get: { language }, set: { chooseLanguage($0) })) {
                         ForEach(AppLanguage.allCases, id: \.self) { Text($0.menuTitle).tag($0) }

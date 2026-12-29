@@ -3,26 +3,6 @@ import AuthenticationServices
 import CryptoKit
 import Security
 
-enum BackupError: LocalizedError {
-    case noClientID
-    case notSignedIn
-    case authFailed(String)
-    case http(Int, String)
-    case newerManifest
-    case badManifest
-
-    var errorDescription: String? {
-        switch self {
-        case .noClientID: return L("還沒有設定 Google OAuth 用戶端 ID。")
-        case .notSignedIn: return L("還沒有連結 Google Drive。")
-        case let .authFailed(msg): return L("Google 登入失敗：\(msg)")
-        case let .http(code, body): return L("Google Drive 回應錯誤（\(code)）：\(body.prefix(200))")
-        case .newerManifest: return L("雲端備份是比較新的 PaperNote 建立的，請先更新 App。")
-        case .badManifest: return L("雲端的備份清單無法讀取，這次沒有備份，雲端的資料也沒有變動。")
-        }
-    }
-}
-
 /// 簡單的 Keychain 存取
 enum Keychain {
     private static let service = "com.papernote.app.google"

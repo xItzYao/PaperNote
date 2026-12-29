@@ -55,7 +55,7 @@
 - 預覽模式：工具列收起來，只看內容
 
 **備份**
-- Google Drive 自動備份到「PaperNoteBackup」資料夾（每 10 分鐘＋關閉筆記本後），保留可編輯的原始檔
+- 自動備份到 Google Drive、iCloud 雲碟的「PaperNoteBackup」資料夾（每 10 分鐘＋關閉筆記本後），可以只用一個，也可以兩個一起，保留可編輯的原始檔
 - 筆記也都在 iPad「檔案」App 的「我的 iPad → PaperNote」裡，可以自己備份
 
 ## 系統需求
@@ -98,17 +98,23 @@ PaperNote 沒有上架 App Store，需要用 [Sideloadly](https://sideloadly.io)
 - **更新或重新安裝時，直接安裝覆蓋即可，不要先刪除 App**，刪除 App 會連筆記一起刪除。
 - 每次都用同一個 Apple ID、不要更改 Bundle ID，才會沿用原本的筆記。
 
-## Google Drive 備份（選用）
+## 雲端備份（選用）
+
+可以只連結一個，也可以兩個一起。
 
 1. 在 App 的資料庫右上角「⋯」→「**雲端備份**」。
-2. 按「**連結 Google Drive**」，選擇你的 Google 帳號 →「**允許**」。
-   如果出現「Google 尚未驗證這個應用程式」，點「進階 → 前往 PaperNote」即可。
-3. 完成。App 會在你的 Google Drive 建立「PaperNoteBackup」資料夾，每 10 分鐘以及關閉筆記本後自動備份；
-   換新 iPad 時，在同一頁按「從 Google Drive 還原」即可。垃圾桶裡的項目還原後還在垃圾桶，永久刪除的不會還原。
-   在 App 裡永久刪除筆記本時，下次備份會把雲端該筆記本的資料夾移到 Google Drive 的垃圾桶。
+2. 選一個連結：
+   - 「**連結 Google Drive**」：選擇你的 Google 帳號 →「**允許**」。
+     如果出現「Google 尚未驗證這個應用程式」，點「進階 → 前往 PaperNote」即可。
+   - 「**連結 iCloud**」：用 iPad 上登入的 Apple 帳號，不用再登入。
+     只有從 App Store 或 TestFlight 安裝的 PaperNote 可以用；用 Sideloadly 安裝的不支援 iCloud。
+3. 完成。App 會建立「PaperNoteBackup」資料夾（iCloud 在「檔案」App 的「iCloud 雲碟 → PaperNote」裡），
+   每 10 分鐘以及關閉筆記本後自動備份；換新 iPad 時，在同一頁按「從 Google Drive 還原」或「從 iCloud 還原」即可。
+   垃圾桶裡的項目還原後還在垃圾桶，永久刪除的不會還原。
+   在 App 裡永久刪除筆記本時，下次備份會把雲端那本的檔案移到 Google Drive 的垃圾桶、「檔案」App 的「最近刪除」。
 
-App 只使用 `drive.file` 權限，**只能存取它自己建立的檔案**，看不到你雲端硬碟裡的其他東西；
-備份直接在你的 iPad 和你的 Google Drive 之間傳輸，不經過任何第三方伺服器。詳見[隱私權政策](PRIVACY.md)。
+App 在 Google Drive 只使用 `drive.file` 權限，**只能存取它自己建立的檔案**；在 iCloud 雲碟只能存取自己的「PaperNote」資料夾。
+兩邊都看不到你雲端硬碟裡的其他東西，備份也不經過任何第三方伺服器。詳見[隱私權政策](PRIVACY.md)。
 
 ## 自己編譯
 
@@ -129,7 +135,7 @@ open PaperNote.xcodeproj
 ## 隱私
 
 - 所有筆記都存在 iPad 本機，不會上傳到任何伺服器。
-- 只有在你自己連結 Google Drive 後，才會把筆記檔上傳到**你自己的** Google Drive。
+- 只有在你自己連結 Google Drive 或 iCloud 雲碟後，才會把筆記檔上傳到**你自己的**雲端硬碟。
 - 完整說明請見[隱私權政策](PRIVACY.md)。
 
 ## 授權

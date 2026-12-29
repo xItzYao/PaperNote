@@ -720,7 +720,7 @@ final class NotebookViewController: UIViewController, PKCanvasViewDelegate {
         guard isViewLoaded else { return }
         saveAndRememberPage()
         session.writeLibraryThumbnails()
-        BackupManager.shared.notebookClosed()
+        BackupCenter.shared.notebookClosed()
     }
 
     /// 切回這個分頁時：釘選的圖片（可能在其他分頁新增、移動過）、工具列（筆刷、設定在其他分頁改過）跟上

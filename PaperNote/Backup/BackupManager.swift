@@ -8,19 +8,18 @@ struct RestoreResult: Equatable {
     var trashed = 0
 }
 
-//// 備份到 Google Drive 的「PaperNoteBackup」資料夾。
+/// 備份到一家雲端的「PaperNoteBackup」資料夾。每家雲端各有一個，流程一樣，紀錄分開；什麼時候備份由 BackupCenter 決定。
 /// 每本筆記本在雲端是一個 Notebooks/<id>.papernote（和 App 匯出的一樣，下載下來可以直接匯入）：
 /// 筆跡、PDF、圖片、縮圖都在裡面，文字和筆跡有壓縮。一本只有一個檔案，上傳、還原都只要一次請求；
 /// 同時傳好幾本。另外還有 backup-manifest.json（名稱、資料夾、狀態）和 global.zip（貼紙、元件庫、筆刷設定）。
 /// 只上傳內容有變的：檔案的大小和修改時間沒變就不看；變了就重新打包、比 MD5（一樣就不傳）；
 /// 本機沒有紀錄時（重新安裝、還原、重新連結）和雲端的 MD5 比，一樣就不傳。
-/// 更新前的格式（Notebooks/<id>/ 資料夾）還原得回來；這台的那本傳好新格式後，舊資料夾移到 Drive 垃圾桶。
+/// 更新前的格式（Notebooks/<id>/ 資料夾）還原得回來；這台的那本傳好新格式後，舊資料夾移到雲端的垃圾桶。
 ///
 /// 雲端的刪除只有兩種來源，都是使用者在 App 裡的動作：永久刪除筆記本、換成新格式後的舊資料夾。
-/// 都只移到 Google Drive 的垃圾桶，留一個救回來的機會。
+/// 都只移到那家雲端的垃圾桶，留一個救回來的機會。
 /// PaperNoteBackup 底下由 App 管理；它本身和它外面的東西一律不動。
-final class BackupManager: ObservableObject {
-    static let shared = BackupManager(drive: DriveClient(), library: .shared, global: .device)
+final class BackupManager: ObservableObject, Identifiable {
     static let rootFolderName = "PaperNoteBackup"
     static let notebooksFolderName = "Notebooks"
     static let fileExtension = "papernote"
@@ -32,15 +31,22 @@ final class BackupManager: ObservableObject {
     /// 同時上傳、下載幾個
     static let parallelTransfers = 4
 
+    let cloud: CloudService
+    var id: String { cloud.id }
+
     @Published private(set) var isRunning = false
+    private(set) var isRestoring = false
     @Published private(set) var status = ""
     @Published private(set) var lastError: String?
     @Published private(set) var lastBackup: Date?
 
-    var autoBackup: Bool {
-        get { UserDefaults.standard.object(forKey: "backup.auto") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "backup.auto") }
-    }
+    /// 其他用過的雲端：永久刪除的紀錄要等它們也處理完才能丟（BackupCenter 設定）
+    var others: () -> [BackupManager] = { [] }
+    /// 這家雲端處理過的永久刪除紀錄。其他雲端備份完會來看，所以只在主執行緒讀寫
+    private var handledPurges: Set<UUID> = []
+
+    /// 連結著，或以前備份過（之後可能會再連結，或從那裡還原）
+    var isInUse: Bool { cloud.isConnected || lastBackup != nil }
 
     /// 雲端的清單
     private struct FileRecord: Codable {
@@ -64,58 +70,58 @@ final class BackupManager: ObservableObject {
         var files: [String: FileRecord] = [:]
         /// key：筆記本是雲端的路徑（Notebooks/<id>.papernote），貼紙那些是 "global"
         var archives: [String: ArchiveRecord]?
+        /// 這家雲端已經跟著刪掉、但其他雲端還沒處理的永久刪除紀錄
+        var handledPurges: Set<UUID>?
     }
 
-    private let drive: DriveAPI
+    private var storage: CloudStorage { cloud.storage }
     private let library: LibraryStore
     private let global: GlobalBackup
     private var state = BackupState()
     private let stateURL: URL
-    private var timer: Timer?
-    private var pending: DispatchWorkItem?
-    private var started = false
+    private let lastBackupKey: String
 
-    init(drive: DriveAPI, library: LibraryStore, global: GlobalBackup, stateURL: URL? = nil) {
-        self.drive = drive
+    init(cloud: CloudService, library: LibraryStore, global: GlobalBackup, stateURL: URL? = nil) {
+        self.cloud = cloud
         self.library = library
         self.global = global
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        self.stateURL = stateURL ?? support.appendingPathComponent("backup-state.json")
+        let names = Self.recordNames(cloud: cloud.id)
+        self.stateURL = stateURL ?? support.appendingPathComponent(names.state)
+        lastBackupKey = names.lastBackup
         if let data = try? Data(contentsOf: self.stateURL), let s = try? JSONDecoder().decode(BackupState.self, from: data) {
             state = s
         }
-        let t = UserDefaults.standard.double(forKey: "backup.last")
+        handledPurges = state.handledPurges ?? []
+        let t = UserDefaults.standard.double(forKey: lastBackupKey)
         lastBackup = t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+
+    /// 備份紀錄的檔名、上次備份時間的 key。以前只有 Google Drive，名稱沒有分是哪一家：它繼續用原本的，更新後才不用全部重新比對
+    static func recordNames(cloud id: String) -> (state: String, lastBackup: String) {
+        id == GoogleDrive.id ? ("backup-state.json", "backup.last") : ("backup-state-\(id).json", "backup.last.\(id)")
     }
 
     private func saveState() {
         if let data = try? JSONEncoder().encode(state) { try? data.write(to: stateURL, options: .atomic) }
     }
 
-    /// App 啟動時呼叫：每 10 分鐘備份一次；進入背景時也備份
-    func start() {
-        guard !started else { return }
-        started = true
-        let t = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
-            guard let self, self.autoBackup else { return }
-            self.backupNow()
+    @MainActor func connect() async throws {
+        if try await !cloud.connect() {
+            resetRemoteState()
+            handledPurges = []
         }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.autoBackup else { return }
-            self.backupNow()
-        }
+        objectWillChange.send()
+        backupNow()
     }
 
-    /// 關閉筆記本後備份（稍微延遲，讓存檔先完成）
-    func notebookClosed() {
-        guard autoBackup else { return }
-        pending?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.backupNow() }
-        pending = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
+    /// 雲端已經備份的檔案留著
+    func disconnect() {
+        objectWillChange.send()
+        cloud.disconnect()
+        status = ""
+        lastError = nil
     }
 
     func resetRemoteState() {
@@ -123,8 +129,9 @@ final class BackupManager: ObservableObject {
         saveState()
     }
 
+    /// 沒有連結、正在跑、或正在從別家雲端還原（資料庫還在變）就不做
     func backupNow() {
-        guard GoogleAuth.shared.isSignedIn, !isRunning else { return }
+        guard cloud.isConnected, !isRunning, !others().contains(where: \.isRestoring) else { return }
         isRunning = true
         lastError = nil
         status = L("準備備份…")
@@ -144,14 +151,14 @@ final class BackupManager: ObservableObject {
             let seconds = String(format: "%.1f", Date().timeIntervalSince(began))
             await MainActor.run {
                 // 除錯紀錄：備份花多久、傳了幾個
-                DebugLog.add("backup \(failure == nil ? "ok" : "failed"): \(count) files, \(seconds)s")
+                DebugLog.add("backup \(self.id) \(failure == nil ? "ok" : "failed"): \(count) files, \(seconds)s")
                 self.isRunning = false
                 if let failure {
                     self.lastError = failure
                     self.status = ""
                 } else {
                     self.lastBackup = Date()
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "backup.last")
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: self.lastBackupKey)
                     self.status = count == 0 ? L("沒有變動") : L("已更新 \(count) 個檔案")
                 }
                 UIApplication.shared.endBackgroundTask(bgTask)
@@ -166,10 +173,9 @@ final class BackupManager: ObservableObject {
     func syncWithRetry() async throws -> Int {
         do {
             return try await sync()
-        } catch BackupError.http(404, _) {
+        } catch BackupError.missing {
             // 雲端的資料夾被刪掉了 → 重新建立後全部重傳
-            state = BackupState()
-            saveState()
+            resetRemoteState()
             return try await sync()
         }
     }
@@ -177,24 +183,27 @@ final class BackupManager: ObservableObject {
     private func sync() async throws -> Int {
         // 中途失敗或被系統暫停也要記下傳好的，下次才不用重新比對
         defer { saveState() }
+        try await storage.prepare(for: state.rootID == nil ? .firstBackup : .backup)
         let root = try await rootFolder()
         let snapshot = await MainActor.run { library.index }
         dropLegacyRecords()
         // 背景還在寫的 document.json 先寫完，打包到的才是最新的
         await NotebookSession.pendingWritesFinished()
         let notebooks = collectNotebooks(snapshot)
+        // 雲端已經沒有的（使用者自己刪掉）忘掉紀錄，下面會重新傳
+        let lost = try await storage.lost((state.archives ?? [:]).values.map(\.id))
+        if !lost.isEmpty { state.archives = state.archives?.filter { !lost.contains($0.value.id) } }
 
         // 清單最先傳：之後就算中斷，雲端也已經記下誰被刪了，還原不會把它們帶回來
-        let stored = try await storedManifest(in: root)
-        let base = try await stored == nil ? legacyManifest(in: root) : stored
+        let (stored, base) = try await remoteManifest(in: root)
         let manifest = BackupManifest.merged(remote: base, index: snapshot)
         let manifestData = try manifest.encoded()
         if try stored?.encoded() != manifestData {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-\(UUID().uuidString).json")
             try manifestData.write(to: tmp, options: .atomic)
             defer { try? FileManager.default.removeItem(at: tmp) }
-            let existing = try await drive.findFile(named: BackupManifest.fileName, in: root)
-            let id = try await drive.upload(tmp, name: BackupManifest.fileName, parent: root, existingID: existing?.id)
+            let existing = try await storage.findFile(named: BackupManifest.fileName, in: root)
+            let id = try await storage.upload(tmp, name: BackupManifest.fileName, parent: root, existingID: existing?.id)
             state.files[BackupManifest.fileName] = FileRecord(id: id, size: manifestData.count, mtime: 0, md5: nil)
             saveState()
         }
@@ -216,34 +225,31 @@ final class BackupManager: ObservableObject {
             }
             changed.append(Pending(url: url, name: a.name, inNotebooks: true, key: a.key, fingerprint: a.fingerprint, md5: md5))
         }
-        // 貼紙、元件庫、筆刷設定：PaperNoteBackup/global.zip
-        if let g = try global.contents(work: work), state.archives?[Self.globalKey]?.fingerprint != g.fingerprint {
-            let url = work.appendingPathComponent(GlobalBackup.fileName)
-            try Self.pack(g.files, to: url)
-            let md5 = try Self.md5(of: url)
-            if let rec = state.archives?[Self.globalKey], rec.md5 == md5 {
-                setArchive(Self.globalKey, ArchiveRecord(id: rec.id, fingerprint: g.fingerprint, md5: md5))
-            } else {
-                changed.append(Pending(url: url, name: GlobalBackup.fileName, inNotebooks: false, key: Self.globalKey,
-                                       fingerprint: g.fingerprint, md5: md5))
+        if var g = try packGlobal(in: work) {
+            // 這台第一次傳（重新安裝、換 iPad），雲端已經有不一樣的：先合併進來。直接蓋掉的話，雲端的貼紙、紙張就沒了
+            if state.archives?[Self.globalKey] == nil, let cloud = try await storage.findFile(named: GlobalBackup.fileName, in: root),
+               try await storage.md5(of: cloud) != g.md5 {
+                try await restoreGlobal(from: cloud)
+                g = try packGlobal(in: work) ?? g
             }
+            changed.append(g)
         }
 
         var notebooksFolder: String?
-        var remoteNotebooks: [DriveFile] = []
+        var remoteNotebooks: [CloudFile] = []
         var uploaded = 0
         if !changed.isEmpty {
             // 雲端已經有的：列一次資料夾，不用每個檔案各問一次
-            var remote: [String: DriveFile] = [:]
+            var remote: [String: CloudFile] = [:]
             if changed.contains(where: \.inNotebooks) {
                 let folder = try await folderID(for: Self.notebooksFolderName, root: root)
                 notebooksFolder = folder
-                remoteNotebooks = try await drive.children(of: folder)
+                remoteNotebooks = try await storage.children(of: folder)
                 // 同名的（舊版重新安裝會多一份）用最新的：children 由新到舊排
                 for f in remoteNotebooks where !f.isFolder && remote[f.name] == nil { remote[f.name] = f }
             }
             if changed.contains(where: { !$0.inNotebooks }),
-               let g = try await drive.findFile(named: GlobalBackup.fileName, in: root) {
+               let g = try await storage.findFile(named: GlobalBackup.fileName, in: root) {
                 remote[GlobalBackup.fileName] = g
             }
             uploaded = try await upload(changed, root: root, notebooks: notebooksFolder, remote: remote)
@@ -253,35 +259,59 @@ final class BackupManager: ObservableObject {
         let deleted = Set(manifest.notebooks.filter { $0.status == .deleted }.map(\.id))
         var removed = 0
         if !changed.isEmpty || !deleted.isEmpty {
-            if notebooksFolder == nil, let folder = try await drive.findFolder(named: Self.notebooksFolderName, in: root) {
+            if notebooksFolder == nil, let folder = try await storage.findFolder(named: Self.notebooksFolderName, in: root) {
                 notebooksFolder = folder
-                remoteNotebooks = try await drive.children(of: folder)
+                remoteNotebooks = try await storage.children(of: folder)
             }
             // 這次傳好的也算雲端有了（列表是傳之前列的）
             var present = Set(remoteNotebooks.filter { !$0.isFolder }.map(\.name))
             for p in changed where p.inNotebooks && state.archives?[p.key]?.md5 == p.md5 { present.insert(p.name) }
-            removed = try await cleanUpNotebooks(remoteNotebooks, uploaded: present, deleted: deleted, purged: purged)
+            // 這家雲端處理過的不再處理：等另一家的時候，使用者從垃圾桶救回來的檔案不能又被丟掉
+            removed = try await cleanUpNotebooks(remoteNotebooks, uploaded: present, deleted: deleted,
+                                                 purged: purged.subtracting(state.handledPurges ?? []))
         }
         for id in purged { setArchive(Self.notebookKey(id), nil) }
+        let handled = purged.union(snapshot.purgedFolders.map(\.id))
+        state.handledPurges = handled
         saveState()
-        await MainActor.run {
-            library.clearPurged(notebooks: snapshot.purgedNotebooks.map(\.id), folders: snapshot.purgedFolders.map(\.id))
-        }
+        await MainActor.run { forgetPurged(handled, in: snapshot) }
+        try await storage.finish()
         return uploaded + removed
     }
 
+    /// 貼紙、元件庫、筆刷設定那些打包成 global.zip（放在 PaperNoteBackup 底下）；沒有、或和上次傳的一樣回傳 nil
+    private func packGlobal(in work: URL) throws -> Pending? {
+        guard let g = try global.contents(work: work), state.archives?[Self.globalKey]?.fingerprint != g.fingerprint else { return nil }
+        let url = work.appendingPathComponent(GlobalBackup.fileName)
+        try Self.pack(g.files, to: url)
+        let md5 = try Self.md5(of: url)
+        if let rec = state.archives?[Self.globalKey], rec.md5 == md5 {
+            setArchive(Self.globalKey, ArchiveRecord(id: rec.id, fingerprint: g.fingerprint, md5: md5))
+            return nil
+        }
+        return Pending(url: url, name: GlobalBackup.fileName, inNotebooks: false, key: Self.globalKey, fingerprint: g.fingerprint, md5: md5)
+    }
+
+    /// 永久刪除的紀錄，用過的雲端都處理完才丟：不然另一家的備份還留著那本，以後從那裡還原又會跑回來
+    @MainActor private func forgetPurged(_ handled: Set<UUID>, in snapshot: LibraryIndex) {
+        handledPurges = handled
+        let others = self.others()
+        let done = { (id: UUID) in others.allSatisfy { $0.handledPurges.contains(id) } }
+        library.clearPurged(notebooks: snapshot.purgedNotebooks.map(\.id).filter(done), folders: snapshot.purgedFolders.map(\.id).filter(done))
+    }
+
     /// 同時傳好幾個（一次只傳一個時，等待往返比傳資料還久）。一個失敗不影響其他，傳好的都記下來，最後再回報錯誤
-    private func upload(_ changed: [Pending], root: String, notebooks: String?, remote: [String: DriveFile]) async throws -> Int {
+    private func upload(_ changed: [Pending], root: String, notebooks: String?, remote: [String: CloudFile]) async throws -> Int {
         var uploaded = 0, finished = 0, next = 0
         var firstError: Error?
-        let drive = self.drive
+        let storage = self.storage
         let send = { (p: Pending) async -> Result<Sent, Error> in
             let existing = remote[p.name]
-            // 雲端已經是一樣的內容（重新安裝、還原後）就不傳
-            if let existing, existing.md5Checksum == p.md5 { return .success(Sent(id: existing.id, uploaded: false)) }
             do {
+                // 雲端已經是一樣的內容（重新安裝、還原後）就不傳
+                if let existing, try await storage.md5(of: existing) == p.md5 { return .success(Sent(id: existing.id, uploaded: false)) }
                 let parent = p.inNotebooks ? (notebooks ?? root) : root
-                let id = try await drive.upload(p.url, name: p.name, parent: parent, existingID: existing?.id)
+                let id = try await storage.upload(p.url, name: p.name, parent: parent, existingID: existing?.id)
                 return .success(Sent(id: id, uploaded: true))
             } catch {
                 return .failure(error)
@@ -412,7 +442,7 @@ final class BackupManager: ObservableObject {
         }
     }
 
-    /// 和 Google Drive 的 md5Checksum 一樣的格式。分段讀，大 PDF 不會整個載入記憶體
+    /// 十六進位小寫（和 Google Drive 給的一樣）。分段讀，大 PDF 不會整個載入記憶體
     static func md5(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -424,7 +454,7 @@ final class BackupManager: ObservableObject {
     }
 
     /// Notebooks 裡的 <id>.papernote 或舊格式的 <id> 資料夾，是哪一本
-    private static func notebookID(of item: DriveFile) -> UUID? {
+    private static func notebookID(of item: CloudFile) -> UUID? {
         if item.isFolder { return UUID(uuidString: item.name) }
         guard item.name.hasSuffix("." + fileExtension) else { return nil }
         return UUID(uuidString: String(item.name.dropLast(fileExtension.count + 1)))
@@ -432,13 +462,19 @@ final class BackupManager: ObservableObject {
 
     // MARK: - 清單
 
-    private func storedManifest(in root: String) async throws -> BackupManifest? {
-        guard let file = try await drive.findFile(named: BackupManifest.fileName, in: root) else { return nil }
-        return try await BackupManifest.decode(downloadData(file.id))
+    /// stored：雲端現在的清單。base：合併的起點，包括好幾台同時備份時雲端另外留下來的版本；還沒有清單時用舊版的 library.json
+    private func remoteManifest(in root: String) async throws -> (stored: BackupManifest?, base: BackupManifest?) {
+        guard let file = try await storage.findFile(named: BackupManifest.fileName, in: root) else {
+            return (nil, try await legacyManifest(in: root))
+        }
+        let stored = try await BackupManifest.decode(downloadData(file.id))
+        var base = stored
+        for data in try await storage.otherVersions(of: file.id) { try base.addMissing(from: .decode(data)) }
+        return (stored, base)
     }
 
     private func legacyManifest(in root: String) async throws -> BackupManifest? {
-        guard let file = try await drive.findFile(named: "library.json", in: root) else { return nil }
+        guard let file = try await storage.findFile(named: "library.json", in: root) else { return nil }
         // 下載失敗要往外丟：不然會當成沒有舊資料，接著蓋掉雲端的 library.json
         let data = try await downloadData(file.id)
         guard let index = try? JSONDecoder.app.decode(LibraryIndex.self, from: data) else { return nil }
@@ -448,18 +484,18 @@ final class BackupManager: ObservableObject {
     private func downloadData(_ id: String) async throws -> Data {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("download-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        try await drive.download(id, to: tmp)
+        try await storage.download(id, to: tmp)
         return try Data(contentsOf: tmp)
     }
 
-    // MARK: - 移到 Drive 垃圾桶
+    // MARK: - 移到雲端的垃圾桶
 
-    /// Notebooks 裡要移到 Drive 垃圾桶的（只動 Notebooks/ 底下這一層）：
+    /// Notebooks 裡要移到雲端垃圾桶的（只動 Notebooks/ 底下這一層）：
     /// - 這台永久刪除的筆記本：新格式的檔案、舊格式的資料夾
     /// - 舊格式的資料夾，這台的那本已經傳好新格式（雲端有 <id>.papernote）
     /// - 清單記成刪除、但不是這台刪的：只清已經沒有檔案的舊資料夾（舊版刪除時留下的），只憑清單不動任何內容
     /// items：Notebooks 裡的東西；uploaded：雲端已經有的 .papernote 檔名（包括這次剛傳的）
-    private func cleanUpNotebooks(_ items: [DriveFile], uploaded: Set<String>, deleted: Set<UUID>, purged: Set<UUID>) async throws -> Int {
+    private func cleanUpNotebooks(_ items: [CloudFile], uploaded: Set<String>, deleted: Set<UUID>, purged: Set<UUID>) async throws -> Int {
         var removed = 0
         for item in items {
             guard let id = Self.notebookID(of: item) else { continue }
@@ -468,10 +504,10 @@ final class BackupManager: ObservableObject {
                 var trash = purged.contains(id) || replaced
                 if !trash, deleted.contains(id) { trash = try await containsFiles(item.id) == false }
                 guard trash else { continue }
-                try await drive.trashFolder(item)
+                try await storage.trashFolder(item)
                 removed += 1
             } else if purged.contains(id) {
-                try await drive.trashFile(item)
+                try await storage.trashFile(item)
                 removed += 1
             }
         }
@@ -479,7 +515,7 @@ final class BackupManager: ObservableObject {
     }
 
     private func containsFiles(_ folder: String) async throws -> Bool {
-        for item in try await drive.children(of: folder) {
+        for item in try await storage.children(of: folder) {
             if !item.isFolder { return true }
             if try await containsFiles(item.id) { return true }
         }
@@ -491,10 +527,10 @@ final class BackupManager: ObservableObject {
     private func rootFolder() async throws -> String {
         if let id = state.rootID { return id }
         let id: String
-        if let existing = try await drive.findFolder(named: Self.rootFolderName, in: "root") {
+        if let existing = try await storage.findFolder(named: Self.rootFolderName, in: "root") {
             id = existing
         } else {
-            id = try await drive.createFolder(named: Self.rootFolderName, in: "root")
+            id = try await storage.createFolder(named: Self.rootFolderName, in: "root")
         }
         state.rootID = id
         saveState()
@@ -507,10 +543,10 @@ final class BackupManager: ObservableObject {
         let parent = try await folderID(for: (rel as NSString).deletingLastPathComponent, root: root)
         let name = (rel as NSString).lastPathComponent
         let id: String
-        if let existing = try await drive.findFolder(named: name, in: parent) {
+        if let existing = try await storage.findFolder(named: name, in: parent) {
             id = existing
         } else {
-            id = try await drive.createFolder(named: name, in: parent)
+            id = try await storage.createFolder(named: name, in: parent)
         }
         state.folders[rel] = id
         return id
@@ -524,25 +560,30 @@ final class BackupManager: ObservableObject {
     func restore() async throws -> RestoreResult {
         await MainActor.run {
             self.isRunning = true
+            self.isRestoring = true
             self.status = L("正在讀取雲端備份…")
         }
-        defer { Task { await MainActor.run { self.isRunning = false } } }
-
-        guard let root = try await drive.findFolder(named: Self.rootFolderName, in: "root") else {
-            throw BackupError.http(404, L("雲端找不到 \(Self.rootFolderName) 資料夾"))
+        defer {
+            Task { @MainActor in
+                self.isRestoring = false
+                self.isRunning = false
+            }
         }
-        let stored = try await storedManifest(in: root)
-        let base = try await stored == nil ? legacyManifest(in: root) : stored
-        let manifest = base ?? BackupManifest()
+
+        try await storage.prepare(for: .restore)
+        guard let root = try await storage.findFolder(named: Self.rootFolderName, in: "root") else {
+            throw BackupError.noBackup(cloud: cloud.name)
+        }
+        let manifest = try await remoteManifest(in: root).base ?? BackupManifest()
         let index = await MainActor.run { library.index }
         let purged = Set(index.purgedNotebooks.map(\.id))
         let purgedFolders = Set(index.purgedFolders.map(\.id))
         var entries: [UUID: BackupManifest.NotebookEntry] = [:]
         for e in manifest.notebooks { entries[e.id] = e }
 
-        let remote: [DriveFile]
-        if let folder = try await drive.findFolder(named: Self.notebooksFolderName, in: root) {
-            remote = try await drive.children(of: folder)
+        let remote: [CloudFile]
+        if let folder = try await storage.findFolder(named: Self.notebooksFolderName, in: root) {
+            remote = try await storage.children(of: folder)
         } else {
             remote = []
         }
@@ -558,9 +599,10 @@ final class BackupManager: ObservableObject {
         // 已經放進 Notebooks 的筆記本一定要有名稱和位置，不然重開 App 會被當成遺失的「復原的筆記本」
         let folders = manifest.folders.compactMap { $0.status == .deleted || purgedFolders.contains($0.id) ? nil : $0.folder }
         await MainActor.run { self.library.mergeRestored(folders: folders, notebooks: []) }
-        try await restoreGlobal(in: root)
+        // 舊版的備份沒有 global.zip
+        if let file = try await storage.findFile(named: GlobalBackup.fileName, in: root) { try await restoreGlobal(from: file) }
         let fm = FileManager.default
-        let todo = remote.compactMap { f -> (id: UUID, item: DriveFile)? in
+        let todo = remote.compactMap { f -> (id: UUID, item: CloudFile)? in
             guard let id = Self.notebookID(of: f), sources[id] == f.id, !purged.contains(id), entries[id]?.status != .deleted,
                   !fm.fileExists(atPath: library.notebookURL(id).path) else { return nil }
             return (id, f)
@@ -571,7 +613,7 @@ final class BackupManager: ObservableObject {
         var firstError: Error?
         var next = 0, finished = 0
         await setStatus(L("下載筆記本…（\(0)/\(todo.count)）"))
-        let fetch = { (item: (id: UUID, item: DriveFile)) async -> Result<(UUID, URL), Error> in
+        let fetch = { (item: (id: UUID, item: CloudFile)) async -> Result<(UUID, URL), Error> in
             do {
                 return .success((item.id, try await self.fetchNotebook(item.item)))
             } catch {
@@ -638,7 +680,7 @@ final class BackupManager: ObservableObject {
 
     /// 下載一本到暫存資料夾（完整了才搬進 App，中途失敗不會留下半本）；失敗會清掉暫存。
     /// item：<id>.papernote，或舊格式的資料夾
-    private func fetchNotebook(_ item: DriveFile) async throws -> URL {
+    private func fetchNotebook(_ item: CloudFile) async throws -> URL {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("restore-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -647,7 +689,7 @@ final class BackupManager: ObservableObject {
             } else {
                 let file = fm.temporaryDirectory.appendingPathComponent("restore-\(UUID().uuidString).\(Self.fileExtension)")
                 defer { try? fm.removeItem(at: file) }
-                try await drive.download(item.id, to: file)
+                try await storage.download(item.id, to: file)
                 try PaperNoteFile.extract(ZipArchive(url: file), into: tmp)
             }
             return tmp
@@ -657,16 +699,15 @@ final class BackupManager: ObservableObject {
         }
     }
 
-    /// 貼紙、元件庫、筆刷設定：合併進這台，不蓋掉已經有的。舊版的備份沒有 global.zip
-    private func restoreGlobal(in root: String) async throws {
-        guard let file = try await drive.findFile(named: GlobalBackup.fileName, in: root) else { return }
+    /// 貼紙、元件庫、筆刷設定：合併進這台，不蓋掉已經有的
+    private func restoreGlobal(from file: CloudFile) async throws {
         await setStatus(L("下載貼紙與元件庫…"))
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent("global-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
         let zipURL = tmp.appendingPathComponent(GlobalBackup.fileName)
-        try await drive.download(file.id, to: zipURL)
+        try await storage.download(file.id, to: zipURL)
         let dir = tmp.appendingPathComponent("contents", isDirectory: true)
         try Self.unpack(zipURL, into: dir)
         let global = self.global
@@ -676,7 +717,7 @@ final class BackupManager: ObservableObject {
     /// 舊格式的資料夾：notebook.zip 解開、files/ 的附件照檔案下載。有 notebook.zip 時旁邊的散檔是更早留下的，不下載；
     /// 沒有的是更早的備份（全部是散檔），照舊一個一個下載
     private func downloadNotebook(_ folderID: String, to dir: URL) async throws {
-        let children = try await drive.children(of: folderID)
+        let children = try await storage.children(of: folderID)
         guard let archive = children.first(where: { !$0.isFolder && $0.name == Self.legacyArchiveName }) else {
             return try await downloadTree(folderID, to: dir)
         }
@@ -684,7 +725,7 @@ final class BackupManager: ObservableObject {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let zipURL = fm.temporaryDirectory.appendingPathComponent("restore-\(UUID().uuidString).zip")
         defer { try? fm.removeItem(at: zipURL) }
-        try await drive.download(archive.id, to: zipURL)
+        try await storage.download(archive.id, to: zipURL)
         try Self.unpack(zipURL, into: dir)
         if let files = children.first(where: { $0.isFolder && $0.name == Self.legacyAttachmentsFolderName }) {
             try await downloadTree(files.id, to: dir.appendingPathComponent(Self.legacyAttachmentsFolderName, isDirectory: true))
@@ -695,12 +736,12 @@ final class BackupManager: ObservableObject {
     private func downloadTree(_ folderID: String, to dir: URL) async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var seen = Set<String>()
-        for item in try await drive.children(of: folderID) where seen.insert(item.name).inserted {
+        for item in try await storage.children(of: folderID) where seen.insert(item.name).inserted {
             let target = dir.appendingPathComponent(item.name, isDirectory: item.isFolder)
             if item.isFolder {
                 try await downloadTree(item.id, to: target)
             } else {
-                try await drive.download(item.id, to: target)
+                try await storage.download(item.id, to: target)
             }
         }
     }

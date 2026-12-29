@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 永久刪除前的確認文字
 enum PermanentDeleteText {
-    static let message = L("此操作將會把本機檔案永久刪除，且無法復原；雲端檔案會移到 Google Drive 的垃圾桶")
+    static let message = L("此操作將會把本機檔案永久刪除，且無法復原；雲端檔案會移到雲端硬碟的垃圾桶")
 
     static func title(_ name: String) -> String { L("確認刪除\(name)?") }
 }

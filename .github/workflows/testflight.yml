@@ -3,6 +3,7 @@ name: TestFlight
 # 手動執行：GitHub → Actions → TestFlight → Run workflow。
 # 簽章交給 Apple 雲端（App Store Connect API 金鑰，Admin 權限），不需要 Mac，也不在 repo 放任何憑證。
 # 需要的 GitHub Secrets：ASC_KEY_ID、ASC_ISSUER_ID、ASC_KEY_P8（.p8 檔的全部內容）、APPLE_TEAM_ID
+# iCloud 備份：開發者網站上要先有 iCloud.com.papernote.app 這個 iCloud Container，並在 App ID 勾選 iCloud、選它
 on:
   workflow_dispatch:
 
@@ -60,6 +61,13 @@ jobs:
             2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
           grep -q "ARCHIVE SUCCEEDED" archive.log
 
+      # 匯出時照著封存裡 App 的權限簽，沒簽章的封存沒有權限可以照：先補上（這裡不需要憑證）。
+      # 不寫進專案設定：自己用 Xcode 編譯的人，免費 Apple ID 簽不了 iCloud 的權限
+      - name: Add iCloud entitlements
+        run: |
+          codesign --force --sign - --entitlements scripts/AppStore.entitlements \
+            "$RUNNER_TEMP/PaperNote.xcarchive/Products/Applications/PaperNote.app"
+
       - name: Sign and upload to TestFlight
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -79,20 +87,35 @@ jobs:
             <key>destination</key><string>upload</string>
             <key>teamID</key><string>${APPLE_TEAM_ID}</string>
             <key>signingStyle</key><string>automatic</string>
+            <key>iCloudContainerEnvironment</key><string>Production</string>
             <key>uploadSymbols</key><true/>
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict>
           </plist>
           EOF
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/PaperNote.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            2>&1 | tee upload.log
+          export_archive() {
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/PaperNote.xcarchive" \
+              -exportOptionsPlist "$1" \
+              -exportPath "$2" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1
+          }
+          # 先簽一份留在這台檢查：沒有 iCloud 權限的版本傳上去，更新的人 iCloud 備份就不能用了
+          plutil -replace destination -string export -o "$RUNNER_TEMP/ExportCheck.plist" "$RUNNER_TEMP/ExportOptions.plist"
+          export_archive "$RUNNER_TEMP/ExportCheck.plist" "$RUNNER_TEMP/check"
+          unzip -q "$RUNNER_TEMP/check/PaperNote.ipa" -d "$RUNNER_TEMP/check"
+          codesign -d --entitlements - --xml "$RUNNER_TEMP/check/Payload/PaperNote.app" > "$RUNNER_TEMP/signed.plist"
+          for key in icloud-container-identifiers ubiquity-container-identifiers; do
+            found=$(/usr/libexec/PlistBuddy -c "Print :com.apple.developer.$key" "$RUNNER_TEMP/signed.plist" || true)
+            if [[ "$found" != *iCloud.com.papernote.app* ]]; then
+              echo "::error::簽好的 App 沒有 iCloud 權限（$key），沒有上傳"
+              exit 1
+            fi
+          done
+          export_archive "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/export" | tee upload.log
           grep -qE "EXPORT SUCCEEDED|Upload succeeded" upload.log
           echo "已上傳 build $((100 + GITHUB_RUN_NUMBER))，App Store Connect 處理完（約 10～30 分鐘）就會出現在 TestFlight" >> "$GITHUB_STEP_SUMMARY"
 

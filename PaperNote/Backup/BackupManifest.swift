@@ -53,6 +53,13 @@ struct BackupManifest: Codable, Equatable {
         return out
     }
 
+    /// 補上另一份清單裡有、這份沒有的
+    mutating func addMissing(from other: BackupManifest) {
+        let knownFolders = Set(folders.map(\.id)), knownNotebooks = Set(notebooks.map(\.id))
+        folders += other.folders.filter { !knownFolders.contains($0.id) }
+        notebooks += other.notebooks.filter { !knownNotebooks.contains($0.id) }
+    }
+
     private static func entry(_ f: Folder) -> FolderEntry {
         FolderEntry(id: f.id, status: f.deletedAt == nil ? .active : .trashed, folder: f, purgedAt: nil)
     }
